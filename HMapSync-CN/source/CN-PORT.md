@@ -18,6 +18,7 @@
 - `QuestSpoofService.SigGetQuestSequence` 改为 `E8 ?? ?? ?? ?? 3A 43 06`（原特征码在国服第一处匹配到错误函数）。其余特征码已在国服 exe 中扫过。
 - 地图分类改按 ContentType RowId 判断，房区名改从 PlaceName 读取（原代码按英文名，国服失效）。
 - `HMSyncUI.cs` 界面与命令说明汉化；分类键保持英文，显示走 `CatLabel()`。场景名和任务名走 `SceneNames`；聊天提示（`chat.Print`）未翻译。
+- 深层迷宫展开后的楼层组按副本（ContentFinderCondition）行号排序（1.1.4.1）。原来按地图 ID 排，天之御柱的 ID 不随层数递增（31-40 层是 782，排在 41-50 层的 773 之后）。
 - `/hms load <id>` 支持直接输入地图编号。同名地图（如诗想空间 968 / 1166）在列表中显示“副本名 · 编号”。
 
 ## 新增功能（“地图控制”页 → 场地机关与区域）

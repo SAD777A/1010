@@ -3428,6 +3428,7 @@ ImGui.Spacing();
         public string Category;  // resolved chip category
         public string CfcName;   // ContentFinderCondition name (carries "(Hard)"/"(Extreme)") or ""
         public int SortKey;      // CFC SortKey (Duty-Finder order) or 0
+        public uint Cfc;         // ContentFinderCondition RowId or 0
     }
 
     private sealed class ZoneCluster
@@ -3721,6 +3722,7 @@ ImGui.Spacing();
                 {
                     Id = row.RowId, Name = name, Region = region, Use = use, Ex = ex,
                     Category = CategoryFor(use, ctype), CfcName = cfcName, SortKey = sort,
+                    Cfc = row.ContentFinderCondition.RowId,
                 };
                 if (zr.Id == 886) { zr.Name = empyreumName; zr.Category = "Housing"; }   // Firmament folds under Empyreum
                 if (zr.Id == 181) { zr.Name = limsaUpperName; zr.Category = "City"; }   // Limsa opening folds under the city
@@ -3732,6 +3734,11 @@ ImGui.Spacing();
             foreach (var kv in byName)
             {
                 kv.Value.Sort((a, b) => a.Id.CompareTo(b.Id));
+                // CN port: deep-dungeon floor sets go by duty row, which runs in floor order. TerritoryType ids do not
+                // (Heaven-on-High 31-40 is 782, after 41-50 at 773). Rows without a duty go last.
+                if (kv.Value.Exists(r => r.Category == "Deep Dungeon"))
+                    kv.Value.Sort((a, b) => a.Cfc == 0 != (b.Cfc == 0) ? (a.Cfc == 0 ? 1 : -1)
+                                          : a.Cfc != b.Cfc ? a.Cfc.CompareTo(b.Cfc) : a.Id.CompareTo(b.Id));
                 var primary = PickPrimary(kv.Value);
                 clusters.Add(new ZoneCluster
                 {

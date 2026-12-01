@@ -5,6 +5,12 @@ All notable changes to HMapSync (HMS) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.4.1] - 2026-12-01 (HMapSync-CN, in development)
+
+### Fixed
+
+- **Deep dungeon floor order.** Floor sets under each deep dungeon were sorted by TerritoryType id, which does not follow the floors in Heaven-on-High (31-40 is 782, after 41-50 at 773), so four sets sat at the end. They now follow the ContentFinderCondition row, which runs in floor order for all four deep dungeons.
+
 ## [1.1.4.0] - 2026-12-01 (HMapSync-CN, in development)
 
 ### Changed
