@@ -29,12 +29,18 @@
 | 过场场景变体 | `MapEffectService.GetStageSceneKey`、`ZoneLoadService.CreateSceneDetour` | 替身加载匹配不到场景过滤表时游戏会叠加全部变体，改为选保留场景物体最多的一套；已有 `StageHideStates` 手调的场景保持原样 |
 | 区域跳转 | `MapEffectService.GetZoneAreas` | 读 planmap/planevent 的 `LVD_*` 图层（深层迷宫终点、Boss 区等） |
 | 环境天气 | `MapEffectService.GetZoneWeathers` | 解析 `.lvb` → `.envb` 的 ENVS 表，原生写入 |
-| 剧情进度 / 布局版本 | `MapEffectService.GetLayoutKeys`、插件 `LoadWithLayoutKey` | 原始解析 LGB 图层集键；同图时先经旅馆 177 再冷加载；名称按图层名推断（阶段 vN）；只列 `.lvb` 过滤表里存在的键；过场场景按自身地图列出 |
+| 布局版本 | `MapEffectService.GetLayoutKeys`、插件 `LoadWithLayoutKey` | 原始解析 LGB 图层集键；同图时先经旅馆 177 再冷加载；名称按图层名推断（阶段 vN）；只列 `.lvb` 过滤表里存在的键；过场场景按自身地图列出 |
 | 节日装饰 | `MapEffectService.Get/SetFestivals`、`Services/FestivalNames.cs` | 名称表由 Hyperborea festivals.yaml 生成 |
 | 场景图层 | `MapEffectService.GetSceneLayers`、`ZoneLoadService.ApplyIdSet` | 显示路径补上 SharedGroup 子物体恢复；每次加载清空全部逐帧隐藏；重新显示时恢复碰撞 |
-| 穿墙速度 | `NoclipService.SpeedMultiplier` | 1–6 倍；仅在已加载虚拟地图且封包拦截开启时生效。飞行、穿墙、地毯本身是上游功能 |
+| 穿墙速度 | `NoclipService.SpeedMultiplier` | 1–6 倍；仅在已加载虚拟地图且封包拦截开启时生效。飞行、穿墙、浮空地板（原“地毯”）本身是上游功能 |
 | 中文场景名 | `scene-names.zh.json`、`Services/SceneNames.cs` | 209 个场景名、719 个任务名。两服客户端按 RowId 对照；场景名里 112 个是官方译名，69 个按官方术语手译，28 个由前两者派生。搜索中英文都可用，同步协议仍传英文名 |
 | 切歌延迟 | `MapSettingsService.PlayBgm` | 切歌前设自定义淡入淡出 100ms |
+
+## 界面用词（2026-12-01，1.1.4.0）
+
+- 统一改了一批生硬或不准确的选项名：“地毯”→“浮空地板”、“无 - 环境音”→“无天气”、“切换环境灯光”→“熄灭场景灯光”、“加载副本时启用场地机关”→“启用副本机关”、“加载后隐藏机关物体”→“进图时隐藏机关”等；分类名对齐国服官方叫法（迷宫挑战、讨伐歼灭战）；过场场景按“重生/苍穹/…”分组，不再显示 ARR、HW 等代码；修正“苍天”→“苍穹”。
+- 场景内物体名（`Services/ObjectNames.cs` + 词表 `object-names.zh.json`）：机关槽位、机关状态、场景图层、区域跳转原本显示开发用名（`sgbg_n4g8_a1_gmc12`、`floor_def_a`、`n4gw_phs01_lig`、`LVD_boss3_room_m`），现在按词表逐词翻译，例如“#28 地板 — 4：默认”、“阶段 1 灯光”、“Boss 3 房间 M”。规则：去掉地图代码（`n4gw`）；词后数字转成编号（`wall01` → 墙 1）；状态名末尾的 `_a` 显示为“（动画）”；槽位按状态名里最常出现的物体命名，状态里不再重复这个词；单字母只在同一槽位成套出现时才当方位（n/s/e/w）或左右（l/r）；词表里没有的词保持原样，一个词都认不出就显示原名。原名保留：槽位和状态在悬停提示里，场景图层以灰字跟在后面，图层筛选中英文都能搜。
+- 离线覆盖率（国服 2026.11.03 客户端全部地图）：机关状态 22194 个中约 7% 保持原名，场景图层 10697 个中约 25%，区域 2856 个中约 11%；剩下的多是无法确认含义的缩写（如 `m_i01_non`、`wflor01`），不猜。
 
 ## 来源
 
@@ -50,6 +56,6 @@
 - 2026-11-22 缺地板 / 叠模修复（随 1.1.2.0 发布，尚未在游戏内实测）：开场状态误关静止态场景（离线扫描 327 个槽位、73 个副本，修后为 0）；亚历山大分阶段图层隐藏此前未写入预设、从未生效；隐藏记录跨图残留；同图重载不重套开场状态；7 个过场场景叠加多套变体；布局下拉框在 204 张地图列出无效键。
 - 2026-11-25 Brio 家具修复（随 1.1.2.0 发布，国际服实测通过）：加载地图后的家具隐藏扫描会把所有 `bgcommon/hou/` 模型当成原地房屋漏出来的家具，Brio 在 GPose 里生成的家具道具因此一出现就被藏掉。现在 GPose 期间只维持进 GPose 前已藏的物体（`ZoneLoadService.deDrawnRoots`）。已知缺口：加载后约 1 秒内就进 GPose，原地家具可能露出。
 - 2026-11-25 国际服实机：同一构建在国际服（Dalamud 15.0.4.1）加载、全部钩子初始化、加载 1238、`/hms stop` 均正常；25 个特征码两服匹配数一致。
-- 1.1.3.0（2026-11-25）：“加载副本时启用场地机关”改为默认开启，并对已有配置一次性开启（`HMSyncConfig.MigrateMapEffectsDefault`）。之前新配置默认关闭，导致不套开场状态、机关全部按默认显示。
+- 1.1.3.0（2026-11-25）：“启用副本机关”（原名“加载副本时启用场地机关”）改为默认开启，并对已有配置一次性开启（`HMSyncConfig.MigrateMapEffectsDefault`）。之前新配置默认关闭，导致不套开场状态、机关全部按默认显示。
 - 仍未解决：龙诗等靠天气或服务器切换的多阶段场地可能叠加，缺少各阶段对应关系，不猜测，需进游戏取证。
 - 多人同步：官方中继需要封测密钥，计划自建中继，未实现。

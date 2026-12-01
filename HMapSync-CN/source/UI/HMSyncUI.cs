@@ -1097,7 +1097,7 @@ public class HMSyncUI
         // HMS-loaded map or cutscene (movement is legitimate there) OR under research mode. On the bare
         // live zone they're a teleport-to-target cheat, so they're disabled unless research mode is on.
         bool moveBlocked = !(MovementResearchAllowed?.Invoke() ?? false);
-        var labels = new[] { "飞行", "穿墙", "地毯" };
+        var labels = new[] { "飞行", "穿墙", "浮空地板" };
         var subs = new[] { "fly", "noclip", "carpet" };
         var on = new[] { FlyActive?.Invoke() ?? false, NoclipActive?.Invoke() ?? false, CarpetActive?.Invoke() ?? false };
         FlexButtons(3, 78f, 6f, (i, w) =>
@@ -1524,7 +1524,7 @@ public class HMSyncUI
         {
             ImGui.Spacing();
             InsetSeparator();
-            ImGui.TextDisabled("城市天空变体 — 昼夜来源天空");
+            ImGui.TextDisabled("城市昼夜天空");
             ImGui.Spacing();
             float dvAvail = ImGui.GetContentRegionAvail().X;
             const float dvGap = 6f;
@@ -1611,7 +1611,7 @@ public class HMSyncUI
         TimeDragHold = ImGui.IsItemActive();
         ImGui.SameLine();
         bool timeForced = local ? MapSettings.IsTimeOverridden() : config.MapTimeForced;
-        if (ImGui.Checkbox("冻结", ref timeForced))
+        if (ImGui.Checkbox("冻结时间", ref timeForced))
         {
             if (timeForced)
             {
@@ -1736,7 +1736,7 @@ public class HMSyncUI
         byte curW = MapSettings.GetDisplayWeather();
         bool curIsMapWeather = curW == 0 || curW == mapDefaultWeather || MapSettings.IsWeatherInLoadedBank(curW)
             || (mapWeatherChoices != null && mapWeatherChoices.Exists(c => c.Item1 == curW));
-        string curWName = curW == 0 ? "无 - 环境音"
+        string curWName = curW == 0 ? "无天气"
             : curW == mapDefaultWeather ? MapSettings.WeatherName(curW) + " (native)"
             : MapSettings.WeatherName(curW) + (curIsMapWeather ? "" : " (extra)");
         ImGui.TextDisabled("天气");
@@ -1748,8 +1748,8 @@ public class HMSyncUI
         {
             void Pick(byte wid) => ApplyWeatherStatic(wid);   // live: config+broadcast · local: direct EnvManager write (see ApplyWeatherStatic)
 
-            if (ImGui.Selectable("无 - 环境音", curW == 0)) Pick(0);
-            if (mapDefaultWeather != 0 && ImGui.Selectable(MapSettings.WeatherName(mapDefaultWeather) + "（原生）", curW == mapDefaultWeather))
+            if (ImGui.Selectable("无天气", curW == 0)) Pick(0);
+            if (mapDefaultWeather != 0 && ImGui.Selectable(MapSettings.WeatherName(mapDefaultWeather) + "（本图默认）", curW == mapDefaultWeather))
                 Pick(mapDefaultWeather);
             ImGui.Separator();
 
@@ -1778,7 +1778,7 @@ public class HMSyncUI
             foreach (var bid in MapSettings.GetLoadedBankWeatherIds())
             {
                 if (!wShown.Add(bid)) continue;   // already offered above
-                if (!bankHdr) { ImGui.Separator(); ImGui.TextDisabled("本地图状态"); bankHdr = true; }
+                if (!bankHdr) { ImGui.Separator(); ImGui.TextDisabled("本图天气"); bankHdr = true; }
                 // Name (id): env-bank phases reuse generic names ("Fair Skies" ×N) — the id disambiguates distinct states.
                 if (ImGui.Selectable(MapSettings.WeatherName(bid) + " (" + bid + ")##wb" + bid, bid == curW)) PickNative(bid);
             }
@@ -1888,11 +1888,11 @@ public class HMSyncUI
         ImGui.Spacing();
         if (!canEdit) ImGui.BeginDisabled();
         bool picking = npcPickerActive;
-        if (ImGui.Checkbox("选择要隐藏的 NPC", ref picking)) npcPickerActive = picking;
+        if (ImGui.Checkbox("点选隐藏 NPC", ref picking)) npcPickerActive = picking;
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("打开场景叠加层，然后点击 NPC 的圆点来隐藏 / 显示。\n隐藏一个会隐藏本地图中该 NPC 的所有副本，并同步到会话。");
         ImGui.SameLine();
         if (hiddenCount == 0) ImGui.BeginDisabled();
-        if (ImGui.Button("恢复已隐藏（" + hiddenCount + ")")) RestoreNpcHides?.Invoke();
+        if (ImGui.Button("恢复 NPC（" + hiddenCount + "）")) RestoreNpcHides?.Invoke();
         if (hiddenCount == 0) ImGui.EndDisabled();
         if (!canEdit) ImGui.EndDisabled();
         if (npcPickerActive && canEdit)
@@ -1905,7 +1905,7 @@ public class HMSyncUI
         // flips it via the command (which is allow-listed out of session). Kept in BOTH the live and local paths.
         ImGui.Spacing();
         bool stageOut = StageLightsActive?.Invoke() ?? false;
-        if (ImGui.Checkbox("切换环境灯光", ref stageOut)) RunCommand?.Invoke("stagelights", null);
+        if (ImGui.Checkbox("熄灭场景灯光", ref stageOut)) RunCommand?.Invoke("stagelights", null);
         ImGui.SameLine();
         bool vfxHidden = VfxHidden?.Invoke() ?? false;
         if (ImGui.Checkbox("隐藏特效", ref vfxHidden)) RunCommand?.Invoke("vfxoff", null);
@@ -2140,7 +2140,7 @@ public class HMSyncUI
     private void DrawMapEffects()
     {
         bool enabled = config.EnableMapEffects;
-        if (ImGui.Checkbox("加载副本时启用场地机关", ref enabled)) SetMapEffectsEnabled?.Invoke(enabled);
+        if (ImGui.Checkbox("启用副本机关", ref enabled)) SetMapEffectsEnabled?.Invoke(enabled);
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("开启后，加载副本地图时会创建副本控制器，才能切换转场场地、屏障、灯光等机关。\n副作用：屏幕上会出现“任务信息”栏。改动后需重新加载地图生效。");
 
@@ -2196,7 +2196,7 @@ public class HMSyncUI
         // Gimmick objects (hourglasses, towers, orbs...) are hidden after each load by default; picking a slot state
         // un-hides that one. Works without the director (it only hides geometry).
         bool hideObj = config.HideMapEffectObjects;
-        if (ImGui.Checkbox("加载后隐藏机关物体", ref hideObj)) { config.HideMapEffectObjects = hideObj; config.Save(); }
+        if (ImGui.Checkbox("进图时隐藏机关", ref hideObj)) { config.HideMapEffectObjects = hideObj; config.Save(); }
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("本地加载时所有机关物体（沙漏、塔、球体等）都会按默认状态显示。\n开启后加载地图会自动隐藏它们；给某个槽位选状态时只显示那一个。");
         ImGui.SameLine();
@@ -2214,29 +2214,41 @@ public class HMSyncUI
             var cur = MapEffectState?.Invoke(s.Slot);
             var curName = cur.HasValue ? StateLabel(s, cur.Value) : "?";
             ImGui.SetNextItemWidth(-PanelPad);
-            if (ImGui.BeginCombo("##st", "#" + s.Slot + "  " + s.SgbName + "  —  " + curName))
+            if (ImGui.BeginCombo("##st", "#" + s.Slot + "  " + s.Names.Title + "  —  " + curName))
             {
-                if (ImGui.Selectable("0（复位）", cur == 0)) ApplyMapEffect?.Invoke(s.Slot, 0);
-                foreach (var (state, name) in s.States)
-                    if (ImGui.Selectable(state + "：" + (string.IsNullOrEmpty(name) ? "（无名）" : name), cur == state))
+                if (ImGui.Selectable("初始（0）", cur == 0)) ApplyMapEffect?.Invoke(s.Slot, 0);
+                for (int i = 0; i < s.States.Length; i++)
+                {
+                    var (state, name) = s.States[i];
+                    if (ImGui.Selectable(state + "：" + s.Names.States[i] + "##s" + i, cur == state))
                         ApplyMapEffect?.Invoke(s.Slot, state);
+                    if (ImGui.IsItemHovered() && !string.IsNullOrEmpty(name)) ImGui.SetTooltip(name);
+                }
                 if (s.States.Length == 0)
                     foreach (ushort st in new ushort[] { 1, 2, 4, 8, 16, 32 })
-                        if (ImGui.Selectable(st + "（未解析）", cur == st)) ApplyMapEffect?.Invoke(s.Slot, st);
+                        if (ImGui.Selectable(st + "（未知）", cur == st)) ApplyMapEffect?.Invoke(s.Slot, st);
                 // Timeline playback (Hyperborea's timeline override): keep the current state but play another
                 // timeline - transitions (floor breaking, gates opening) often live in a timeline that is not a
                 // resting state of its own.
                 if (s.States.Length > 0 && cur.HasValue && cur.Value != 0)
                 {
                     ImGui.Separator();
-                    ImGui.TextDisabled("保持当前状态，只播放动画：");
-                    foreach (var (state, name) in s.States)
-                        if (ImGui.Selectable("播放 " + state + "：" + (string.IsNullOrEmpty(name) ? "（无名）" : name) + "##tl" + state))
+                    ImGui.TextDisabled("只播放动画（不改变状态）：");
+                    for (int i = 0; i < s.States.Length; i++)
+                    {
+                        var (state, name) = s.States[i];
+                        if (ImGui.Selectable("播放 " + state + "：" + s.Names.States[i] + "##tl" + i))
                             ApplyMapEffectTimeline?.Invoke(s.Slot, cur.Value, state);
+                        if (ImGui.IsItemHovered() && !string.IsNullOrEmpty(name)) ImGui.SetTooltip(name);
+                    }
                 }
                 ImGui.EndCombo();
             }
-            if (ImGui.IsItemHovered() && !string.IsNullOrEmpty(s.SgbPath)) ImGui.SetTooltip(s.SgbPath);
+            if (ImGui.IsItemHovered())
+            {
+                var raw = cur.HasValue ? RawStateName(s, cur.Value) : "";
+                ImGui.SetTooltip((string.IsNullOrEmpty(s.SgbPath) ? s.SgbName : s.SgbPath) + (raw.Length > 0 ? "\n当前状态：" + raw : ""));
+            }
             ImGui.PopID();
         }
         if (!ready) ImGui.EndDisabled();
@@ -2290,7 +2302,7 @@ public class HMSyncUI
                 ImGui.PopID();
             }
             ImGui.TextDisabled(builtin.Exists(x => x.IsFlow)
-                ? "内置流程来自实战录制（AnoMech），切换天气和机关；需开启“加载副本时启用场地机关”。"
+                ? "内置流程来自实战录制（AnoMech），切换天气和机关；需开启“启用副本机关”。"
                 : "内置预设按图层名推断，只切换场景图层；可再调整机关后另存。");
         }
 
@@ -2361,7 +2373,7 @@ public class HMSyncUI
         if (keys == null || keys.Count == 0) return;
         uint cur = CurrentLayoutKey?.Invoke() ?? 0;
         ImGui.Spacing();
-        ImGui.TextDisabled("剧情进度 / 布局版本（" + keys.Count + "）");
+        ImGui.TextDisabled("布局版本（" + keys.Count + "）");
         string Label(MapEffectService.LayoutKey k) => k.Title + (k.PluginDefault ? "（插件默认）" : "");
         var forced = keys.Find(k => k.PluginDefault);
         string defLabel = forced != null ? "默认（插件固定为 " + forced.Title + "）"
@@ -2394,9 +2406,9 @@ public class HMSyncUI
 
         ImGui.Spacing();
         if (!ImGui.CollapsingHeader("场景图层（" + layers.Count + "，已隐藏 " + hiddenLayers.Count + "）##scenelayers")) return;
-        ImGui.TextDisabled("取消勾选即隐藏该图层。转阶段的场景常按图层切换，例如光暗未来的 n4gw_p2-3、p4-5、p6-7。");
+        ImGui.TextDisabled("取消勾选即隐藏该图层。转阶段的场景常按图层切换，例如光暗未来的 P2-3、P4-5、P6-7。");
         ImGui.SetNextItemWidth(-90f);
-        ImGui.InputTextWithHint("##layerfilter", "按图层名筛选，例如 p4", ref layerFilter, 64);
+        ImGui.InputTextWithHint("##layerfilter", "按名称筛选，例如 p4、灯光", ref layerFilter, 64);
         ImGui.SameLine(0f, 6f);
         bool any = hiddenLayers.Count > 0;
         if (!any) ImGui.BeginDisabled();
@@ -2409,15 +2421,16 @@ public class HMSyncUI
 
         foreach (var l in layers)
         {
-            if (layerFilter.Length > 0 && l.Name.IndexOf(layerFilter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+            if (layerFilter.Length > 0 && l.Name.IndexOf(layerFilter, StringComparison.OrdinalIgnoreCase) < 0
+                && l.Display.IndexOf(layerFilter, StringComparison.OrdinalIgnoreCase) < 0) continue;
             bool shown = !hiddenLayers.ContainsKey(l.Id);
-            if (ImGui.Checkbox(l.Name + "##ly" + l.Id, ref shown))
+            if (ImGui.Checkbox((l.Display.Length > 0 ? l.Display : l.Name) + "##ly" + l.Id, ref shown))
             {
                 if (shown) hiddenLayers.Remove(l.Id); else hiddenLayers[l.Id] = l;
                 SetSceneLayerHidden?.Invoke(l, !shown);
             }
             ImGui.SameLine();
-            ImGui.TextDisabled(l.InstanceIds.Count + " 个物体");
+            ImGui.TextDisabled((l.Display.Length > 0 && l.Display != l.Name ? l.Name + "  " : "") + l.InstanceIds.Count + " 个物体");
         }
     }
 
@@ -2462,7 +2475,7 @@ public class HMSyncUI
         ImGui.TextDisabled("节日装饰（" + fests.Count + "）");
         bool showUnsafe = config.ShowUnsafeFestivals;
         ImGui.SameLine();
-        if (ImGui.Checkbox("显示不安全的##unsafefest", ref showUnsafe)) { config.ShowUnsafeFestivals = showUnsafe; config.Save(); }
+        if (ImGui.Checkbox("显示可能出错的##unsafefest", ref showUnsafe)) { config.ShowUnsafeFestivals = showUnsafe; config.Save(); }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Hyperborea 标记为不安全的节日（多为地区限定），切换可能出错或崩溃。");
 
         var active = GetActiveFestivals?.Invoke() ?? new List<(ushort, ushort)>();
@@ -2504,10 +2517,17 @@ public class HMSyncUI
 
     private static string StateLabel(MapEffectSlotInfo s, ushort state)
     {
-        if (state == 0) return "0";
-        foreach (var (st, name) in s.States)
-            if (st == state) return st + "：" + name;
+        if (state == 0) return "初始（0）";
+        for (int i = 0; i < s.States.Length; i++)
+            if (s.States[i].State == state) return state + "：" + s.Names.States[i];
         return state.ToString();
+    }
+
+    private static string RawStateName(MapEffectSlotInfo s, ushort state)
+    {
+        foreach (var (st, name) in s.States)
+            if (st == state) return name;
+        return "";
     }
 
     private void DrawThisMapControls()
@@ -3433,13 +3453,17 @@ ImGui.Spacing();
     private static readonly Dictionary<string, string> CatLabels = new()
     {
         ["All"] = "全部", ["World"] = "野外", ["City"] = "城市", ["Inn"] = "旅馆", ["Housing"] = "房屋",
-        ["Solo Instances"] = "单人场景", ["Solo Duty"] = "单人任务", ["Dungeon"] = "迷宫", ["Variant & Criterion"] = "多变 / 异闻",
-        ["Trial"] = "讨伐战", ["Raid"] = "大型任务", ["Deep Dungeon"] = "深层迷宫", ["PvP"] = "PVP", ["Waiting Room"] = "等候室",
+        ["Solo Instances"] = "单人剧情", ["Solo Duty"] = "单人任务", ["Dungeon"] = "迷宫挑战", ["Variant & Criterion"] = "多变/异闻迷宫",
+        ["Trial"] = "讨伐歼灭战", ["Raid"] = "大型任务", ["Deep Dungeon"] = "深层迷宫", ["PvP"] = "PvP", ["Waiting Room"] = "等候室",
         ["Seasonal"] = "季节活动", ["Treasure Map"] = "藏宝图", ["Cosmic Exploration"] = "宇宙探索", ["Field Operations"] = "特殊场景探索",
-        ["Gold Saucer"] = "金碟游乐场", ["Seaships"] = "船只", ["Cutscenes"] = "过场动画", ["Other"] = "其他", ["Orchestrion"] = "管弦乐琴",
+        ["Gold Saucer"] = "金碟游乐场", ["Seaships"] = "船上场景", ["Cutscenes"] = "过场动画", ["Other"] = "其他", ["Orchestrion"] = "管弦乐琴",
         ["Cutscene themes"] = "过场主题", ["Mount themes"] = "坐骑主题", ["Event & misc"] = "活动与杂项",
     };
     private static string CatLabel(string key) => CatLabels.TryGetValue(key, out var v) ? v : key;
+
+    // Cutscene stages carry an expansion code (Stage.Expansion); show the CN short name instead.
+    private static int ExpOrd(string code) => code switch { "ARR" => 0, "HW" => 1, "SB" => 2, "ShB" => 3, "EW" => 4, "DT" => 5, _ => 9 };
+    private static string ExpLabel(string code) { int i = ExpOrd(code); return i < ExShort.Length ? ExShort[i] : code; }
 
     private static readonly string[] Categories =
     {
@@ -3516,7 +3540,7 @@ ImGui.Spacing();
     // client language. Mist 339, The Lavender Beds 340, The Goblet 341, Shirogane 641, Empyreum 979.
     private static readonly uint[] HousingDistrictTerritories = { 339, 340, 341, 641, 979 };
     private static readonly HashSet<string> HousingDistricts = new();
-    private static readonly string[] ExShort = { "重生", "苍天", "红莲", "暗影", "晓月", "金曦" };
+    private static readonly string[] ExShort = { "重生", "苍穹", "红莲", "暗影", "晓月", "金曦" };
     private static readonly string[] ExLong =
         { "重生之境", "苍穹之禁城", "红莲之狂潮", "暗影之逆焰", "晓月之终焉", "金曦之遗辉" };
 
@@ -3755,11 +3779,11 @@ ImGui.Spacing();
         if (QuestNames.TryGetValue(v.Id, out var questName)) return SceneNames.Quest(questName) + " · " + v.Id;
         return v.Use switch
         {
-            0 => "城镇副本",
-            1 => "野外副本",
+            0 => "城镇",
+            1 => "野外",
             6 => "初始区域",
             9 => "任务战",
-            15 or 54 => "单人场景",
+            15 or 54 => "单人剧情",
             29 => "单人任务",
             4 => "多变迷宫",
             57 or 58 => "异闻迷宫",
@@ -4008,7 +4032,7 @@ ImGui.Spacing();
                 ImGui.PopStyleColor(5);
                 ImGui.PopStyleVar(2);
                 if (ImGui.IsItemHovered()) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
-                InfoCell(string.IsNullOrEmpty(c.Quest) ? c.Region : (c.Region + " · " + c.Quest));
+                InfoCell(string.IsNullOrEmpty(c.Quest) ? ExpLabel(c.Region) : (ExpLabel(c.Region) + " · " + c.Quest));
             }
 
             // Favourited cutscenes pin into "All" exactly like favourited zones (they already pin in the Cutscenes tab).
@@ -4242,10 +4266,9 @@ ImGui.Spacing();
             }
             var rest = list.Where(e => string.IsNullOrEmpty(e.Bg) || !favCs.Contains(e.Bg)).ToList();
 
-            static int ExpOrd(string x) => x switch { "ARR" => 0, "HW" => 1, "SB" => 2, "ShB" => 3, "EW" => 4, "DT" => 5, _ => 9 };
             foreach (var g in rest.GroupBy(e => string.IsNullOrEmpty(e.Region) ? "\u2014" : e.Region).OrderBy(gr => ExpOrd(gr.Key)))
             {
-                SectionRow(g.Key, false);
+                SectionRow(ExpLabel(g.Key), false);
                 GroupRows(g);   // b267: same-stage entries fold under one parent
             }
             if (list.Count == 0) { ImGui.TableNextRow(); ImGui.TableSetColumnIndex(2); ImGui.TextDisabled("没有匹配的过场场景。"); }
@@ -4973,7 +4996,7 @@ ImGui.Spacing();
     {
         var carpetFlags = ImGuiTabItemFlags.None;
         if (focusCarpetTab) { carpetFlags = ImGuiTabItemFlags.SetSelected; focusCarpetTab = false; }
-        if (!ImGui.BeginTabItem("地毯", carpetFlags))
+        if (!ImGui.BeginTabItem("浮空地板", carpetFlags))
             return;
         BeginTabBody("##carpetbody");
 
@@ -5316,7 +5339,7 @@ ImGui.Spacing();
         }
 
         // Row 1: Carpet toggle · Rings · Settings.
-        if (DotButton(on ? "地毯" : "地毯", "##bartog", on, onDot, colW, carpetBlocked)) c.Toggle();
+        if (DotButton("浮空地板", "##bartog", on, onDot, colW, carpetBlocked)) c.Toggle();
         ImGui.SameLine(0f, gap);
         if (DotButton("圆圈", "##barrings", c.ShowRings, onDot, colW, false)) { c.ShowRings = !c.ShowRings; carpetDirty = true; }
         ImGui.SameLine(0f, gap);

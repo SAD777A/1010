@@ -29,6 +29,10 @@ public sealed class MapEffectSlotInfo
     public string SgbName => string.IsNullOrEmpty(SgbPath)
         ? $"#{LayoutId:X8}"
         : Path.GetFileNameWithoutExtension(SgbPath);
+
+    // Readable slot / state names (ObjectNames), built on first use once SgbPath and States are resolved.
+    private ObjectNames.SlotNames? names;
+    public ObjectNames.SlotNames Names => names ??= ObjectNames.ForSlot(this);
 }
 
 /// <summary>A bg.lgb scene layer (e.g. FRU's n4gw_p4-5 phase geometry) with the InstanceKeys it owns.</summary>
@@ -36,6 +40,7 @@ public sealed class SceneLayer
 {
     public uint Id;
     public string Name = "";
+    public string Display = "";   // readable name (ObjectNames.Layer), Name when nothing is known
     public HashSet<uint> InstanceIds = new();
 }
 
@@ -303,6 +308,7 @@ public sealed unsafe class MapEffectService
             {
                 if (layer.InstanceObjects.Length == 0) continue;
                 var sl = new SceneLayer { Id = layer.LayerId, Name = layer.Name ?? ("#" + layer.LayerId) };
+                sl.Display = ObjectNames.Layer(sl.Name);
                 foreach (var io in layer.InstanceObjects) sl.InstanceIds.Add(io.InstanceId);
                 result.Add(sl);
             }
@@ -923,7 +929,7 @@ public sealed unsafe class MapEffectService
                     var pos = pop ?? evo ?? vol;
                     if (pos == null) continue;
                     if (result.Exists(a => System.Numerics.Vector3.Distance(a.Position, pos.Value) < 5f)) continue;
-                    result.Add(new ZoneArea { Layer = name, Label = AreaLabel(name) + " · " + name[4..], Position = pos.Value });
+                    result.Add(new ZoneArea { Layer = name, Label = ObjectNames.Area(name) ?? (AreaLabel(name) + " · " + name[4..]), Position = pos.Value });
                 }
             }
         }

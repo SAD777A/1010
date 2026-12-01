@@ -5,6 +5,13 @@ All notable changes to HMapSync (HMS) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.4.0] - 2026-12-01 (HMapSync-CN, in development)
+
+### Changed
+
+- **Readable in-scene object names.** Map-effect slots and their states, scene layers and area jumps showed dev names (sgbg_n4g8_a1_gmc12, floor_def_a, n4gw_phs01_lig, LVD_boss3_room_m); they are now translated word by word from object-names.zh.json, with the raw name kept in a tooltip or in grey. Words that are not in the list stay as they are.
+- **Clearer option names.** About 30 labels renamed (for example 地毯 → 浮空地板, 无 - 环境音 → 无天气, 加载副本时启用场地机关 → 启用副本机关); duty categories use the official CN names; cutscene stages are grouped by 重生 / 苍穹 / … instead of ARR / HW.
+
 ## [1.1.3.0] - 2026-11-25 (HMapSync-CN, in development)
 
 ### Changed

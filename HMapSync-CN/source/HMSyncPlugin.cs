@@ -1451,7 +1451,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             mapEffects.SetFestivals(preset.Festivals.ConvertAll(f => (f.Id, f.Phase)));
         chat.Print("[HMSync] 已应用阶段预设“" + preset.Name + "”" +
                    (preset.Effects.Count > 0 && applied == 0
-                       ? (config.EnableMapEffects ? "（副本控制器未就绪，机关未切换）" : "（未开启“加载副本时启用场地机关”，机关未切换）")
+                       ? (config.EnableMapEffects ? "（副本控制器未就绪，机关未切换）" : "（未开启“启用副本机关”，机关未切换）")
                        : "") + "。");
     }
 
