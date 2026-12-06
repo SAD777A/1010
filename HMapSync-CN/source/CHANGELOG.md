@@ -5,6 +5,13 @@ All notable changes to HMapSync (HMS) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0.1] - 2026-12-06 (HMapSync-CN, in development)
+
+### Fixed
+
+- **Opaque Velvet Rose window & header strip.** Removed `NoBackground` on the main window when Velvet Rose is active, raised window/card opacity to eliminate background bleed-through, added an opaque rose-tinted backing bar to the top status strip, increased active/inactive tab contrast, and hid the duplicate `★ 收藏当前` button on the Favourites tab.
+- **Duty-name search in Zones tab.** Indexed all `ContentFinderCondition` duty names per territory (including shared multi-difficulty duties) so searching by duty name (e.g. raids, trials, ultimates, deep dungeons) matches directly, auto-expands matched multi-variant clusters, and displays duty names inline and in tooltips.
+
 ## [1.2.0.0] - 2026-12-06 (HMapSync-CN, in development)
 
 ### Security

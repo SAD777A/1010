@@ -437,10 +437,10 @@ public class HMSyncUI
     // so it no longer runs up into the strip. Size (0,0) fills the remaining window area.
     // EndTabBody() must run on EVERY exit path: EndChild is unconditional in ImGui and must match
     // BeginChild one-for-one regardless of what BeginChild returned.
-    private void BeginTabBody(string id)
+    private void BeginTabBody(string id, bool showStripFav = true)
     {
         // 精简常驻状态条：每个 Tab 的内容区之前画一行，所以跨 Tab 都可见；最小化时整块被裁掉，干脆不画。
-        if (!minimised) DrawTabHeaderStrip();
+        if (!minimised) DrawTabHeaderStrip(showStripFav);
 
         // v0.7.405 - the child paints its OWN background via ChildBg, replacing the hand-drawn rect
         // that used to sit in the parent window.
@@ -586,9 +586,11 @@ public class HMSyncUI
         // child keeps its scrollbar; the window no longer competes for the wheel.
         // Stable ImGui id: the window's saved size/position key off the label id, so the version string (shown
         // by the grey header text below) must NOT leak into it. "###HMSyncMain" pins the id across version bumps.
-        if (!ImGui.Begin(WindowTitle + "###HMSyncMain", ref showMain,
-                ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoBackground
-                | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse))
+        var mainFlags = ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoTitleBar
+            | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
+        // 柔雾玫瑰模式绘制完整实心窗口底与外框，避免顶栏、状态条和内容区之间出现透明缝隙；原版保持旧行为。
+        if (!velvet) mainFlags |= ImGuiWindowFlags.NoBackground;
+        if (!ImGui.Begin(WindowTitle + "###HMSyncMain", ref showMain, mainFlags))
         {
             ImGui.End();
             ImGui.PopStyleColor(5);
@@ -640,14 +642,14 @@ public class HMSyncUI
         if (!minimised)
             measuredHeaderHeight = tabRowY + ImGui.GetFrameHeight() + ImGui.GetStyle().WindowPadding.Y;
         {
-            // v0.7.436 - band = the BODY surface exactly (WindowBg), opaque, so header and body read as
-            // one continuous panel. Uses the GetColorU32(ImGuiCol) overload that returns a packed uint
-            // directly (same idiom as the ChildBg push in BeginTabBody) - no Vector4* to dereference.
-            uint bodyBgU = ImGui.GetColorU32(ImGuiCol.WindowBg);
+            // 柔雾玫瑰模式：顶栏底色用卡片暗莓色（选中 Tab 透出该色块，未选 Tab 为更深的 VelvetTabRest），选中感清晰。
+            uint bandBgU = velvet
+                ? ImGui.GetColorU32(VelvetHeaderActive)
+                : ImGui.GetColorU32(ImGuiCol.WindowBg);
             ImGui.GetWindowDrawList().AddRectFilled(
                 new Vector2(stripLeftX, stripTopScreen),
                 new Vector2(stripRightX, accentDividerY),
-                bodyBgU);
+                bandBgU);
         }
 
         if (ImGui.BeginTabBar("##hmstabs"))
@@ -854,7 +856,7 @@ public class HMSyncUI
         var tabFlags = ImGuiTabItemFlags.None;
         if (focusFavoritesTab) { tabFlags = ImGuiTabItemFlags.SetSelected; focusFavoritesTab = false; }
         if (!ImGui.BeginTabItem("★ 收藏夹##favtab", tabFlags)) return;
-        BeginTabBody("##favbody");
+        BeginTabBody("##favbody", showStripFav: false);
 
         var all = config.PhotoBookmarks;
         var style = ImGui.GetStyle();
@@ -1444,7 +1446,7 @@ public class HMSyncUI
     // 精简顶部常驻状态条（BeginTabBody 在每个 Tab 内容区之前调用，所以跨 Tab 可见）：
     // 左侧 状态胶囊点（单人=绿 / 房主=主色粉 / 成员=蓝 / 未开会话=灰）+ 角色 · 当前地图或过场舞台名与 ID；
     // 右侧「★ 收藏当前」（跳到收藏夹并展开新建表单）和会话中才显示的「退出」。
-    private void DrawTabHeaderStrip()
+    private void DrawTabHeaderStrip(bool showFavButton)
     {
         var acc = Accent();
         bool velvet = config.UseVelvetRoseTheme;
@@ -1463,37 +1465,68 @@ public class HMSyncUI
         const string exitLabel = "退出";
         var style = ImGui.GetStyle();
         const float gap = 4f;
-        float favW = ImGui.CalcTextSize(favLabel).X + style.FramePadding.X * 2f;
+        const float padX = 8f;
+        const float padY = 4f;
+        float favW = showFavButton ? ImGui.CalcTextSize(favLabel).X + style.FramePadding.X * 2f : 0f;
         float exitW = inSession ? ImGui.CalcTextSize(exitLabel).X + style.FramePadding.X * 2f : 0f;
-        float buttonsW = favW + (inSession ? gap + exitW : 0f);
+        float buttonsW = favW + (showFavButton && inSession ? gap : 0f) + exitW;
+
+        var dl = ImGui.GetWindowDrawList();
+        var stripStart = ImGui.GetCursorScreenPos();
+        float stripW = ImGui.GetContentRegionAvail().X;
+        dl.ChannelsSplit(2);
+        dl.ChannelsSetCurrent(1);
+
+        ImGui.Dummy(new Vector2(0f, padY));
+        ImGui.Indent(padX);
         float startX = ImGui.GetCursorPosX();
-        float availW = ImGui.GetContentRegionAvail().X;
+        float availW = stripW - padX * 2f;
         float dotW = ImGui.CalcTextSize("●").X + 4f;
 
         ImGui.PushTextWrapPos(-1f);
         ImGui.AlignTextToFramePadding();
         ImGui.TextColored(dot, "●");
         ImGui.SameLine(0f, 4f);
-        string shown = FitText(full, availW - buttonsW - dotW - 10f);
+        string shown = FitText(full, availW - buttonsW - dotW - (buttonsW > 0f ? 10f : 2f));
         ImGui.TextColored(inSession ? (velvet ? VelvetText : new Vector4(0.92f, 0.92f, 0.94f, 1f)) : grey, shown);
         if (shown != full && ImGui.IsItemHovered()) ImGui.SetTooltip(full);
 
-        ImGui.SameLine();
-        ImGui.SetCursorPosX(startX + Math.Max(0f, availW - buttonsW));
-        if (ImGui.Button(favLabel + "##stripfav", new Vector2(favW, 0f))) OpenFavoriteForm();
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("把当前场景存为拍照收藏（跳到「★ 收藏夹」并展开新建表单）");
-        if (inSession)
+        if (buttonsW > 0f)
         {
-            ImGui.SameLine(0f, gap);
-            ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.40f, 0.15f, 0.22f, 1f));
-            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.56f, 0.21f, 0.30f, 1f));
-            ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.66f, 0.25f, 0.35f, 1f));
-            ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(1f, 0.88f, 0.91f, 1f));
-            if (ImGui.Button(exitLabel + "##stripexit", new Vector2(exitW, 0f))) RunCommand?.Invoke("leave", null);
-            ImGui.PopStyleColor(4);
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("离开会话并返回原点");
+            ImGui.SameLine();
+            ImGui.SetCursorPosX(startX + Math.Max(0f, availW - buttonsW));
+            if (showFavButton)
+            {
+                if (ImGui.Button(favLabel + "##stripfav", new Vector2(favW, 0f))) OpenFavoriteForm();
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("把当前场景存为拍照收藏（跳到「★ 收藏夹」并展开新建表单）");
+                if (inSession) ImGui.SameLine(0f, gap);
+            }
+            if (inSession)
+            {
+                ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.40f, 0.15f, 0.22f, 1f));
+                ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.56f, 0.21f, 0.30f, 1f));
+                ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.66f, 0.25f, 0.35f, 1f));
+                ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(1f, 0.88f, 0.91f, 1f));
+                if (ImGui.Button(exitLabel + "##stripexit", new Vector2(exitW, 0f))) RunCommand?.Invoke("leave", null);
+                ImGui.PopStyleColor(4);
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("离开会话并返回原点");
+            }
         }
         ImGui.PopTextWrapPos();
+        ImGui.Unindent(padX);
+        ImGui.Dummy(new Vector2(0f, padY));
+        var stripEnd = ImGui.GetCursorScreenPos();
+
+        dl.ChannelsSetCurrent(0);
+        uint bgCol = velvet
+            ? ImGui.GetColorU32(Blend(VelvetBerrySolid, acc, 0.06f))
+            : ImGui.GetColorU32(ImGuiCol.WindowBg);
+        dl.AddRectFilled(stripStart, new Vector2(stripStart.X + stripW, stripEnd.Y), bgCol, velvet ? 4f : 0f);
+        uint lineCol = velvet
+            ? ImGui.GetColorU32(new Vector4(acc.X, acc.Y, acc.Z, 0.24f))
+            : ImGui.GetColorU32(ImGuiCol.Separator);
+        dl.AddLine(new Vector2(stripStart.X, stripEnd.Y), new Vector2(stripStart.X + stripW, stripEnd.Y), lineCol, 1f);
+        dl.ChannelsMerge();
     }
 
     // 当前所在场景的显示名与 ID：已加载虚拟地图时优先过场舞台名（ID 用舞台标签），否则真实地图。
@@ -1843,13 +1876,14 @@ public class HMSyncUI
     // ── 柔雾玫瑰（Velvet Rose）皮肤 ──────────────────────────────────────────────────────────────────────────────
     // 只作用于推入它的 HMSync 窗口：窗口 Begin 之前 using 一个 ThemeScope，End 之后自动按推入数量弹出，
     // 任何提前 return 的路径都不会泄漏样式栈。关闭皮肤时只推原版的标题栏强调色，保持旧外观。
-    private static readonly Vector4 VelvetBerry = new(0.082f, 0.067f, 0.090f, 0.96f);     // #151117 暗莓黑
+    private static readonly Vector4 VelvetBerry = new(0.082f, 0.067f, 0.090f, 0.99f);       // #151117 暗莓黑（近实心，不透背后游戏画面）
     private static readonly Vector4 VelvetBerrySolid = new(0.082f, 0.067f, 0.090f, 1f);
+    private static readonly Vector4 VelvetHeaderActive = new(0.145f, 0.114f, 0.165f, 1f);   // 选中 Tab 透出的卡片亮莓色
     private static readonly Vector4 VelvetButton = new(0.149f, 0.122f, 0.169f, 1f);
-    private static readonly Vector4 VelvetTabRest = new(0.098f, 0.082f, 0.114f, 1f);
-    private static readonly Vector4 VelvetCard = new(0.129f, 0.106f, 0.145f, 0.92f);      // #211B25 卡片底
-    private static readonly Vector4 VelvetText = new(0.957f, 0.925f, 0.941f, 1f);         // #F4ECF0 柔白
-    private static readonly Vector4 VelvetTextDim = new(0.659f, 0.588f, 0.643f, 1f);      // #A896A4 柔紫灰
+    private static readonly Vector4 VelvetTabRest = new(0.067f, 0.055f, 0.082f, 1f);        // 未选中 Tab 深暗莓凹槽
+    private static readonly Vector4 VelvetCard = new(0.129f, 0.106f, 0.145f, 0.98f);        // #211B25 实心卡片底
+    private static readonly Vector4 VelvetText = new(0.957f, 0.925f, 0.941f, 1f);           // #F4ECF0 柔白
+    private static readonly Vector4 VelvetTextDim = new(0.659f, 0.588f, 0.643f, 1f);        // #A896A4 柔紫灰
 
     private readonly struct ThemeScope : IDisposable
     {
@@ -4259,6 +4293,7 @@ ImGui.Spacing();
         public byte Ex;          // ExVersion (0..5)
         public string Category;  // resolved chip category
         public string CfcName;   // ContentFinderCondition name (carries "(Hard)"/"(Extreme)") or ""
+        public List<string>? AllCfcNames;   // 所有指向本 TerritoryType 的副本名（含同图不同难度），用于按副本名搜索
         public int SortKey;      // CFC SortKey (Duty-Finder order) or 0
         public uint Cfc;         // ContentFinderCondition RowId or 0
     }
@@ -4533,6 +4568,24 @@ ImGui.Spacing();
             var empyreumName = PlaceNameOf(979, "Empyreum");
             var limsaUpperName = PlaceNameOf(128, "Limsa Lominsa Upper Decks");
 
+            // 预扫描 ContentFinderCondition：一个地图 ID 可能被多个难度/副本共享（普通/极/零式/幻巧等），
+            // 把所有关联的副本名都建索引，避免按副本名搜索漏项。
+            var cfcNamesByTerritory = new Dictionary<uint, List<string>>();
+            var cfcSheet = dataManager.GetExcelSheet<ContentFinderCondition>();
+            if (cfcSheet != null)
+            {
+                foreach (var cfcRow in cfcSheet)
+                {
+                    uint tid = cfcRow.TerritoryType.RowId;
+                    if (tid == 0) continue;
+                    var cn = cfcRow.Name.ToString();
+                    if (string.IsNullOrWhiteSpace(cn)) continue;
+                    if (!cfcNamesByTerritory.TryGetValue(tid, out var list))
+                        cfcNamesByTerritory[tid] = list = new List<string>();
+                    if (!list.Contains(cn)) list.Add(cn);
+                }
+            }
+
             var byName = new Dictionary<string, List<ZoneRow>>();
             foreach (var row in sheet)
             {
@@ -4550,10 +4603,12 @@ ImGui.Spacing();
                     ctype = cfc.Value.ContentType.RowId;
                     sort = cfc.Value.SortKey;
                 }
+                cfcNamesByTerritory.TryGetValue(row.RowId, out var allCfcs);
+                if (string.IsNullOrEmpty(cfcName) && allCfcs != null && allCfcs.Count > 0) cfcName = allCfcs[0];
                 var zr = new ZoneRow
                 {
                     Id = row.RowId, Name = name, Region = region, Use = use, Ex = ex,
-                    Category = CategoryFor(use, ctype), CfcName = cfcName, SortKey = sort,
+                    Category = CategoryFor(use, ctype), CfcName = cfcName, AllCfcNames = allCfcs, SortKey = sort,
                     Cfc = row.ContentFinderCondition.RowId,
                 };
                 if (zr.Id == 886) { zr.Name = empyreumName; zr.Category = "Housing"; }   // Firmament folds under Empyreum
@@ -4645,7 +4700,7 @@ ImGui.Spacing();
 
         // Search + Clear.
         ImGui.SetNextItemWidth(-70f);
-        ImGui.InputTextWithHint("##mapfilter", "按名称、地区或 ID 筛选…", ref filter, 128);
+        ImGui.InputTextWithHint("##mapfilter", "按地图名、副本名、地区、任务或 ID 筛选…", ref filter, 128);
         ImGui.SameLine();
         bool hasFilter = !string.IsNullOrEmpty(filter);
         if (!hasFilter) ImGui.BeginDisabled();
@@ -4681,6 +4736,23 @@ ImGui.Spacing();
 
         if (activeCat == "Cutscenes") { DrawCutscenes(tableHeight); return; }
 
+        static bool RowMatchesDuty(ZoneRow v, string q)
+        {
+            if (v.CfcName.Contains(q, StringComparison.OrdinalIgnoreCase)) return true;
+            if (v.AllCfcNames != null)
+                foreach (var cn in v.AllCfcNames)
+                    if (cn.Contains(q, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+        static string? FirstMatchedDuty(ZoneRow v, string q)
+        {
+            if (v.CfcName.Contains(q, StringComparison.OrdinalIgnoreCase)) return v.CfcName;
+            if (v.AllCfcNames != null)
+                foreach (var cn in v.AllCfcNames)
+                    if (cn.Contains(q, StringComparison.OrdinalIgnoreCase)) return cn;
+            return null;
+        }
+
         // Filter clusters.
         var f = filter.Trim();
         IEnumerable<ZoneCluster> shownE = clusters!;
@@ -4692,6 +4764,7 @@ ImGui.Spacing();
             else
                 shownE = shownE.Where(c => c.Key.Contains(f, StringComparison.OrdinalIgnoreCase)
                                         || c.Region.Contains(f, StringComparison.OrdinalIgnoreCase)
+                                        || c.Variants.Any(v => RowMatchesDuty(v, f))
                                         || c.Variants.Any(v => QuestNames.TryGetValue(v.Id, out var q) && (q.Contains(f, StringComparison.OrdinalIgnoreCase) || SceneNames.Quest(q).Contains(f, StringComparison.OrdinalIgnoreCase)))
                                         || c.Variants.Any(v => DressingsFor(v.Id).Any(e => (e.Name.Contains(f, StringComparison.OrdinalIgnoreCase) || e.NameEn.Contains(f, StringComparison.OrdinalIgnoreCase))
                                                                                      || (e.Quest ?? "").Contains(f, StringComparison.OrdinalIgnoreCase))));   // b266
@@ -4786,7 +4859,16 @@ ImGui.Spacing();
                 if (ImGui.IsItemHovered()) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
                 ImGui.PopStyleVar();
             }
-            void InfoCell(string text) { ImGui.TableSetColumnIndex(3); if (!string.IsNullOrEmpty(text)) { ImGui.AlignTextToFramePadding(); ImGui.TextDisabled(text); } }
+            void InfoCell(string text, string? tooltip = null)
+            {
+                ImGui.TableSetColumnIndex(3);
+                if (!string.IsNullOrEmpty(text))
+                {
+                    ImGui.AlignTextToFramePadding();
+                    ImGui.TextDisabled(text);
+                    if (!string.IsNullOrEmpty(tooltip) && ImGui.IsItemHovered()) ImGui.SetTooltip(tooltip);
+                }
+            }
 
             // b266: cutscene dressings on a territory, listed under it like its TT variants. Curated rows keep their name
             // ("Valnain") with the quest as info; auto-ranked rows are named by quest (their name is just the place).
@@ -4812,13 +4894,26 @@ ImGui.Spacing();
             {
                 bool hasDressings = c.Variants.Any(v => DressingsFor(v.Id).Count > 0);
                 bool multi = c.Variants.Count > 1 || hasDressings;
-                bool open = multi && expandedClusters.Contains(c.Key);
+                // 搜索命中了子副本/子变体（而父地名本身不含搜索词）时自动展开，方便一眼点到目标副本。
+                bool autoOpen = multi && f.Length > 0 && !c.Key.Contains(f, StringComparison.OrdinalIgnoreCase)
+                    && (c.Variants.Any(v => v.Id != c.Primary.Id && RowMatchesDuty(v, f))
+                        || c.Variants.Any(v => DressingsFor(v.Id).Any(e => e.Name.Contains(f, StringComparison.OrdinalIgnoreCase) || e.NameEn.Contains(f, StringComparison.OrdinalIgnoreCase) || (e.Quest ?? "").Contains(f, StringComparison.OrdinalIgnoreCase))));
+                bool open = multi && (expandedClusters.Contains(c.Key) || autoOpen);
                 ImGui.TableNextRow();
                 ImGui.TableSetColumnIndex(0); DrawStar(c.Primary.Id);
                 ImGui.TableSetColumnIndex(1); ImGui.AlignTextToFramePadding(); ImGui.TextDisabled(c.Primary.Id.ToString());
-                ImGui.TableSetColumnIndex(2); DrawNamePill(c.Key, c.Primary.Id, multi, open, c.Key, 0);
-                InfoCell(InfoText(c));
-                DrawMapBookmarkCell(4, c.Primary.Id, null, c.Key, bmKeys);
+                // 若主行对应副本名且和地名不同，优先在括号或信息列清晰呈现，搜副本名时也能一眼认出。
+                string? matchedPrimaryDuty = f.Length > 0 ? FirstMatchedDuty(c.Primary, f) : null;
+                string parentLabel = !multi && !string.IsNullOrEmpty(c.Primary.CfcName) && c.Primary.CfcName != c.Key
+                    ? c.Key + " · " + c.Primary.CfcName
+                    : c.Key;
+                ImGui.TableSetColumnIndex(2); DrawNamePill(parentLabel, c.Primary.Id, multi, open, c.Key, 0);
+                string? dutyTip = c.Primary.AllCfcNames is { Count: > 0 } ? "关联副本：\n" + string.Join("\n", c.Primary.AllCfcNames) : null;
+                string parentInfo = matchedPrimaryDuty != null && !parentLabel.Contains(matchedPrimaryDuty, StringComparison.OrdinalIgnoreCase)
+                    ? matchedPrimaryDuty
+                    : InfoText(c);
+                InfoCell(parentInfo, dutyTip);
+                DrawMapBookmarkCell(4, c.Primary.Id, null, !string.IsNullOrEmpty(c.Primary.CfcName) ? c.Primary.CfcName : c.Key, bmKeys);
                 if (open)
                 {
                     DressingRows(c.Primary.Id);   // b266: the primary's dressings first
@@ -4829,8 +4924,10 @@ ImGui.Spacing();
                         ImGui.TableSetColumnIndex(0); DrawStar(v.Id);
                         ImGui.TableSetColumnIndex(1); ImGui.AlignTextToFramePadding(); ImGui.TextDisabled(v.Id.ToString());
                         ImGui.TableSetColumnIndex(2); DrawNamePill(v.Name, v.Id, false, false, c.Key, 1);
-                        InfoCell(VariantTag(v));
-                        DrawMapBookmarkCell(4, v.Id, null, v.Name, bmKeys);
+                        string? vTip = v.AllCfcNames is { Count: > 0 } ? "关联副本：\n" + string.Join("\n", v.AllCfcNames) : null;
+                        string? vMatched = f.Length > 0 ? FirstMatchedDuty(v, f) : null;
+                        InfoCell(vMatched ?? VariantTag(v), vTip);
+                        DrawMapBookmarkCell(4, v.Id, null, !string.IsNullOrEmpty(v.CfcName) ? v.CfcName : v.Name, bmKeys);
                         DressingRows(v.Id);
                     }
                 }
