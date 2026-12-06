@@ -6,9 +6,9 @@
       "Name": "本地改名 LocalName",
       "Author": "1010",
       "Description": "本地姓名、区服、称号、部队显示及头顶特效。启用前请停用独立版 LocalName，并关闭 Chrysalism 自定义名称。",
-      "Version": "0.6.2.0",
+      "Version": "0.6.2.1",
       "File": "Modules/LocalName.cs",
-      "Sha256": "D1541CD462E55260C5B39F6CD4E91F25D98C627991BE32CB84B99AD88B98B325",
+      "Sha256": "1DF906A3D30770BF466D1ADBA2A8DD3CD7AA5B9AFA4B4D1236882C4526F6C45A",
       "Category": "界面"
     }
   ]
