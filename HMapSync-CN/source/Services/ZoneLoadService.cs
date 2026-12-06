@@ -6314,7 +6314,11 @@ public unsafe class ZoneLoadService : IDisposable
             + " | " + sb);
     }
 
-    public void Revert()
+    public void Revert() => Revert(unloading: false);
+
+    // b328: unloading = 插件在会话中途被卸载/禁用。正常退出走延迟轮询 (ArmHomeRestore)，但卸载后轮询不再运行且过滤立即停止，
+    // 所以卸载时需在重载前后立即同步写回起点坐标，避免玩家被卡在地图外。
+    public void Revert(bool unloading)
     {
         ActiveStageBg = null;   // v0.7.227: leaving any swap stage - spawns key by territoryId again
         if (!IsZoneLoaded || savedZoneId == null)
@@ -6513,9 +6517,11 @@ public unsafe class ZoneLoadService : IDisposable
                 ((GameObject*)obj.Address)->DisableDraw();
             }
 
+            if (unloading && restorePos.HasValue) WriteHomeNow(restorePos.Value, restoreRot, "pre-reload");   // b328
             loadZoneHook!.Original((nint)gameMain, restoreZone, 0, 0, 1, 1);
             var setupFunc = Marshal.GetDelegateForFunctionPointer<SetupTerritoryTypeDelegate>(setupTerritoryTypeAddr);
             setupFunc(EventFramework.Instance(), (ushort)restoreZone);
+            if (unloading && restorePos.HasValue) WriteHomeNow(restorePos.Value, restoreRot, "post-reload");  // b328
         }
         else
         {
@@ -6524,7 +6530,9 @@ public unsafe class ZoneLoadService : IDisposable
 
         // S288: arm the deferred restore - waits until the actor is settled in restoreZone, then writes
         // the home position and reasserts it for a short window to beat the load's late settle write.
-        if (restorePos.HasValue)
+        if (restorePos.HasValue && unloading)
+            ReportDebug("[HMSync] [RETURN] unloading: home position written immediately; deferred restore not armed.");
+        else if (restorePos.HasValue)
             ArmHomeRestore(restoreZone, restorePos.Value, restoreRot);
         else
             ReportDebug("[HMSync] [RETURN] restore SKIPPED: savedPosition NULL → actor left at reload's default spawn (the OOB symptom).");
@@ -6537,6 +6545,23 @@ public unsafe class ZoneLoadService : IDisposable
 
         IsTransitioning = false;
         DiagLog("[HMSync] [RETURN] reload issued - applying home position once zone settles.");
+    }
+
+    // b328: immediate home write for the unload path (no later frame to wait for).
+    private void WriteHomeNow(Vector3 pos, float? rot, string when)
+    {
+        try
+        {
+            var lp = objectTable.LocalPlayer;
+            if (lp == null) { log.Warning("[HMSync] [RETURN] unload " + when + ": no local player, home not written."); return; }
+            var player = (GameObject*)lp.Address;
+            var before = player->Position;
+            player->SetPosition(pos.X, pos.Y, pos.Z);
+            if (rot.HasValue) player->SetRotation(rot.Value);
+            var after = player->Position;
+            log.Information($"[HMSync] [RETURN] unload {when}: home written ({before.X:F1},{before.Y:F1},{before.Z:F1}) -> ({after.X:F1},{after.Y:F1},{after.Z:F1}), target ({pos.X:F1},{pos.Y:F1},{pos.Z:F1}).");
+        }
+        catch (Exception ex) { log.Warning("[HMSync] [RETURN] unload " + when + " home write threw: " + ex.Message); }
     }
 
     // S288: deferred home-position restore. Polls each frame after Revert until the actor has settled in

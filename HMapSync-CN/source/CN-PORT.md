@@ -43,6 +43,17 @@
 - 场景内物体名（`Services/ObjectNames.cs` + 词表 `object-names.zh.json`）：机关槽位、机关状态、场景图层、区域跳转原本显示开发用名（`sgbg_n4g8_a1_gmc12`、`floor_def_a`、`n4gw_phs01_lig`、`LVD_boss3_room_m`），现在按词表逐词翻译，例如“#28 地板 — 4：默认”、“阶段 1 灯光”、“Boss 3 房间 M”。规则：去掉地图代码（`n4gw`）；词后数字转成编号（`wall01` → 墙 1）；状态名末尾的 `_a` 显示为“（动画）”；槽位按状态名里最常出现的物体命名，状态里不再重复这个词；单字母只在同一槽位成套出现时才当方位（n/s/e/w）或左右（l/r）；词表里没有的词保持原样，一个词都认不出就显示原名。原名保留：槽位和状态在悬停提示里，场景图层以灰字跟在后面，图层筛选中英文都能搜。
 - 离线覆盖率（国服 2026.11.03 客户端全部地图）：机关状态 22194 个中约 7% 保持原名，场景图层 10697 个中约 25%，区域 2856 个中约 11%；剩下的多是无法确认含义的缩写（如 `m_i01_non`、`wflor01`），不猜。
 
+## 柔雾玫瑰皮肤与拍照收藏夹（未发版，2026-12-06）
+
+- 皮肤：`HMSyncUI.PushWindowTheme` 返回 `ThemeScope`（`IDisposable`），主窗口和 6 个独立小窗口都在 `Begin` 前 `using`，`End` 后按推入数量弹出。`HMSyncConfig.UseVelvetRoseTheme` 关闭时只推原版标题栏强调色。主窗口仍把 `TabActive` 设为透明来去掉系统分割线，Tab 栏底部只有自绘的 1.5px 主色线。
+- 卡片面板：柔雾玫瑰模式下 `BeginPanel` 对窗口 draw list 做 `ChannelsSplit(2)`，`EndPanel` 在背景通道补卡片底和描边。现有调用点都不嵌套；误嵌套时内层不再拆分，不会留下未合并的通道。收藏卡片自己拆分通道，不放在 `BeginPanel` 里。
+- 主色迁移：`MigrateVelvetRoseDefault` 只执行一次，把旧默认金色（容差 0.02）或空值改成 `#F080A8`，用户自选的颜色不动。
+- 收藏数据：`Services/PhotoBookmarkModels.cs`（`PhotoBookmark`、`PhotoBookmarkCaptureRequest`，以及从 `HMSyncConfig.cs` 移来的 `MapPhaseEffect` / `MapPhaseFestival`，类名和命名空间不变）；纯逻辑在 `Services/PhotoBookmarkCodec.cs`，测试项目直接链接这两个文件。
+- 分享码 `HMS1:` + Base64(GZip(JSON))。解码前限 128000 字符、解压后限 512000 字节、每个码最多 500 条；逐条清洗，丢弃无地图又无舞台的条目，坐标含 NaN / Infinity 或不足 3 位时清空并关闭机位还原，时间夹紧到 0-23 / 0-59。导入按（名称、地图 ID、舞台、布局版本）去重，新条目重新分配 Id。
+- 抓取（`HMSyncPlugin.CapturePhotoBookmark`）：舞台 Key 与 `CutsceneStageService.Stage.Key` 同格式（`bg` 或 `bg#布景行`）；真实地图上的布景（TT 非 0 的过场条目）按 地图 + 布景行 反查。嫁接来源、BGM 和时间冻结只在房主实况（`MapApplyLive`）下读 config，避免读到上一次会话留下的值。机关与图层只在已加载虚拟地图时保存。
+- 载入（`LoadPhotoBookmark` / `TickPendingBookmark` / `ApplyBookmarkSceneState`）：已在同一场景时直接还原；否则加载后等 90 帧，再等加载后的 Reassert（会重写天气、BGM、NPC 隐藏）和开场机关状态落地后才还原。经旅馆 177 中转换布局版本时不算到达。等待加载最多 600 帧，整个流程最多 3600 帧。天气按收藏时的写入方式路由，原生写入但天气不在当前天气库时改走自动路由；天气、时间、氛围最后只广播一次，显式天气按原值透传。朝向在传送保持的 12 帧里一并保持。
+- 未在游戏内实测：皮肤各窗口的观感、卡片通道拆分与表格/弹窗的组合、跨场景载入的等待时机、过场舞台与布局版本收藏的还原、分享码在聊天框粘贴后的导入。
+
 ## 来源
 
 - 第三方许可全文见 `THIRD_PARTY_NOTICES.md`。

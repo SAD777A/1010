@@ -130,6 +130,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         config.MigrateRelayKeys();     // v0.7.248: split baked-in ?k= keys into the Key field (fixes stale-master-key bug)
         config.Initialize(pluginInterface);
         config.MigrateMapEffectsDefault();   // CN port: map effects on by default (needs Initialize for Save)
+        config.MigrateVelvetRoseDefault();   // 旧版默认金色主色 → 柔雾玫瑰粉（只迁移一次，保留用户自选颜色）
         config.EnsureRelayServicesSeeded();   // S328am: populate built-in relay services on first run
         config.EnforceRelayServiceForMode(config.ShowDebugCommands);   // v0.7.338: keep non-debug users off the localhost dev endpoint
 
@@ -197,6 +198,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         // each frame, which DisguiseSyncService.OnLocalPuppetMoved reads + broadcasts (transform + resolved timeline)
         // to session peers. No HMS-side possession loop. (The b191 HMS-side PossessionService was rolled back.)
         packetFilter = new PacketFilterService(log, hooks, sigScanner);
+        packetFilter.NotifyChat = s => RunOnMainThread(() => chat.Print(s));   // b327/b329: loud heartbeat-pin layout warning (marshaled to main thread)
         opcodeMap = new OpcodeMapService(log);
         // Say filter: supplier returns the set of session-member character names (local + peers), lower-cased. Used to
         // decide whose /say to allow; everyone else's /say is hidden while the filter is enabled (session active + opt-in).
@@ -685,14 +687,29 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             LoadGeneration = () => zoneLoad.LoadGeneration,
             InSwapStage = () => zoneLoad.ActiveStageBg != null,
             LoadLayoutKey = (terr, key) => RunOnMainThread(() => LoadWithLayoutKey(terr, key)),
-            ActiveWeather = () => mapSettings.GetActiveWeather(),
+            // 与原生/显示一致：外来预设或嫁接生效时引擎字节仍是本图原生值，用 GetDisplayWeather 才能让环境天气按钮正确高亮。
+            ActiveWeather = () => mapSettings.GetDisplayWeather(),
             ApplyEnvWeather = id => RunOnMainThread(() =>
             {
-                // Clear any HMS sky cram/graft first, then write the id straight into EnvManager (it is in this zone's
-                // env bank by construction, so the off-bank crash guard passes).
-                mapSettings.SetWeatherOrGraft(0);
-                if (id != 0 && !mapSettings.ApplyWeather(id))
-                    chat.Print("[HMSync] 天气 " + id + " 写入被拒绝（不在当前天气库）。");
+                // 联机访客无权改房间天气。
+                if (relay.IsSessionActive && !relay.HasMapAuthority) return;
+                if (id != 0 && !mapSettings.IsWeatherInLoadedBank(id))
+                {
+                    chat.Print("[HMSync] 天气 " + id + " 不在当前天气库中，已跳过写入。");
+                    return;
+                }
+                // 环境天气按钮：原生写入（SetWeatherNativeOnly 会先停掉 cram/graft），并记为显式指定；
+                // Reassert 会按 WeatherForced 保留该选择，同时继续完成本图 BGM 与 NPC 隐藏缓存初始化。
+                mapSettings.SetWeatherNativeOnly(id);
+                config.MapWeatherId = id;
+                config.MapWeatherDonor = 0;
+                config.MapWeatherForced = true;
+                mapSettings.WeatherForced = true;
+                if (MapApplyLive)
+                {
+                    PushMapState(id, 0, weatherForcedOverride: true);
+                    ArmMapNudge(id, 0);
+                }
             }),
             GetBuiltinPresets = terr => mapEffects.GetBuiltinPresets(terr),
             SetSceneLayerHidden = (layer, hide) => RunOnMainThread(() => zoneLoad.ApplyIdSet(layer.InstanceIds, hide, "LAYER " + layer.Name)),
@@ -734,11 +751,13 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             // next transform. Called on drag (every frame), Freeze, and reset - one path, no spam, no separate mirror.
             SetHostTime = (h, m, forced) =>
             {
-                config.MapEorzeaHour = h; config.MapEorzeaMinute = m; config.MapTimeForced = forced;
-                if (forced) mapSettings.ApplyTime(h, m); else mapSettings.DisableTimeOverride();
+                ApplyHostTimeLocal(h, m, forced);
                 PushMapState();   // bump epoch → rides the next transform to peers
                 config.Save();
             },
+            // 拍照收藏夹：抓取在 UI 绘制期间同步执行（主线程）；载入要触发场景加载，排到主线程队列。
+            CapturePhotoBookmark = req => CapturePhotoBookmark(req),
+            LoadPhotoBookmark = bm => RunOnMainThread(() => LoadPhotoBookmark(bm)),
             EmotePlaying = () => IsEmotePlaying(),                  // S326p: dynamic action-button states
             MinionOut = () => CurrentMinionId() != 0,
             OrnamentOut = () => CurrentOrnamentId() != 0,
@@ -830,6 +849,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
     // Teleport hold - a one-shot SetPosition gets re-grounded/reverted by the engine each tick (which is why noclip
     // writes every frame), so we force the target for a few frames to make it stick.
     private System.Numerics.Vector3? teleportHoldTarget;
+    private float? teleportHoldRotation;   // 非空时传送保持期间同时保持朝向
     private int teleportHoldFrames;
     private int retOriginFrames;   // v0.7.328: post-return re-assert window for restoring peer origin positions
     private System.Collections.Generic.List<(ushort idx, System.Numerics.Vector3 pos, float? rot)> retPeerOrigins = new();
@@ -854,6 +874,8 @@ public sealed class HMSyncPlugin : IDalamudPlugin
 
     private void OnFrameworkUpdate(IFramework fw)
     {
+        // b329: cache the live position for the heartbeat layout check (send path never reads game state itself).
+        if (packetFilter.IsActive) packetFilter.UpdatePlayerPose(objectTable.LocalPlayer?.Position);
         mapSettings.NoteFrame();   // b312: music-browser stall instrument (heartbeat; logs only a stall while the browser is in use)
         while (mainThreadQueue.TryDequeue(out var action))
         {
@@ -867,6 +889,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         dressing.Tick();   // b260: land the cutscene dressing once the map settles; ready-gates spawned models
         TickMapEffectObjectHide();
         TickKeyedLoad();
+        TickPendingBookmark();   // 拍照收藏：跨场景载入时，等加载稳定后还原机位/天气/时间/机关
 
         // b195: drive lobby nameplate sync (broadcast our Moniker name + apply peers' names while out of a map). Self-
         // gating: no-op unless config.SyncLobbyNameplates && connected && room-joined && NOT in a loaded map.
@@ -1367,6 +1390,300 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         ArmKeyAndLoad(keyedTarget, keyedKey, keyedStageBg, keyedDressing);
     }
 
+    // ── 拍照收藏夹 ──────────────────────────────────────────────────────────────────────────────────────────────
+    // 抓取：读当前场景、机位、天气时间、氛围和机关图层，生成一条 PhotoBookmark（UI 绘制期间调用，处在主线程）。
+    // 载入：已在同一场景时立刻还原状态；否则先加载场景，等加载、Reassert 和开场机关状态都落地后再还原，
+    // 避免 Reassert 把收藏里的天气、NPC 设置打回本图默认。
+    private PhotoBookmark? pendingBookmark;
+    private uint pendingBookmarkStartGen;
+    private int pendingBookmarkSettleFrames;
+    private int pendingBookmarkTimeout;     // 等待场景加载完成的帧数上限
+    private int pendingBookmarkHardCap;     // 整个流程的帧数上限，防止任何等待条件卡住
+
+    private uint CurrentLayoutKeyValue() => zoneLoad.IsZoneLoaded && zoneLoad.CurrentLoadedZone == lastKeyZone ? LastLayoutKey : 0u;
+
+    // 当前过场舞台的 Key（bg 或 bg#row），与 CutsceneStageService.Stage.Key 同一格式。真实地图上的布景
+    // （TT 非 0 的过场条目按普通地图加载，ActiveStageBg 为空）按 布景行号 反查舞台条目。普通地图返回 null。
+    private string? CurrentStageKey()
+    {
+        if (!zoneLoad.IsZoneLoaded) return null;
+        uint row = dressing.ActiveRow;
+        var bg = zoneLoad.ActiveStageBg;
+        if (bg != null) return row != 0 ? bg + "#" + row : bg;
+        if (row == 0) return null;
+        foreach (var st in cutscene.Stages)
+            if (st.TerritoryId == zoneLoad.CurrentLoadedZone && st.DressingRow == row) return st.Key;
+        return null;
+    }
+
+    private CutsceneStageService.Stage? FindStageByKey(string key)
+    {
+        int hash = key.IndexOf('#');
+        string rawBg = hash >= 0 ? key[..hash] : key;
+        uint row = hash >= 0 && uint.TryParse(key[(hash + 1)..], out var r) ? r : 0u;
+        CutsceneStageService.Stage? byBg = null;
+        foreach (var st in cutscene.Stages)
+        {
+            if (st.Key == key || (st.Bg == rawBg && st.DressingRow == row)) return st;
+            if (byBg == null && st.Bg == rawBg) byBg = st;
+        }
+        return byBg;
+    }
+
+    private string StageDisplayName(string key)
+    {
+        var st = FindStageByKey(key);
+        if (st != null) return SceneNames.Stage(st);
+        int hash = key.IndexOf('#');
+        return cutscene.GetStageName(hash >= 0 ? key[..hash] : key) ?? StageTagFromBg(key);
+    }
+
+    private PhotoBookmark CapturePhotoBookmark(PhotoBookmarkCaptureRequest req)
+    {
+        bool loaded = zoneLoad.IsZoneLoaded;
+        bool live = MapApplyLive;
+        uint zone = zoneLoad.CurrentLoadedZone != 0 ? zoneLoad.CurrentLoadedZone : clientState.TerritoryType;
+        string? stageKey = CurrentStageKey();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        var bm = new PhotoBookmark
+        {
+            Name = req.Name,
+            Tag = req.Tag,
+            Note = req.Note,
+            CreatedAtUnix = now,
+            UpdatedAtUnix = now,
+            TerritoryId = zone,
+            StageBg = stageKey,
+            DressingRow = loaded ? dressing.ActiveRow : 0u,
+            LayoutKey = CurrentLayoutKeyValue(),
+            ZoneDisplayName = stageKey != null ? StageDisplayName(stageKey) : (zone != 0 ? mapSettings.GetZoneName(zone) : ""),
+            ApplyPosition = req.ApplyPosition,
+            ApplyWeather = req.ApplyWeatherTime,
+            ApplyTime = req.ApplyWeatherTime,
+            ApplyAtmosphere = req.ApplyAtmosphere,
+            ApplyMapEffects = req.ApplyMapEffects && loaded,   // 机关和图层只对已加载的虚拟地图有意义
+        };
+
+        var player = objectTable.LocalPlayer;
+        if (player != null)
+        {
+            var p = player.Position;
+            bm.Position = new[] { p.X, p.Y, p.Z, player.Rotation };
+        }
+        else bm.ApplyPosition = false;
+
+        // 天气：显示天气（外来预设/嫁接生效时是用户选的天气，而不是引擎里的本图原生字节）。嫁接来源只在房主实况下有效。
+        bm.WeatherId = mapSettings.GetDisplayWeather();
+        bm.WeatherDonor = live && mapSettings.IsWeatherOverridden ? config.MapWeatherDonor : 0u;
+        bm.WeatherNative = !mapSettings.IsWeatherOverridden && bm.WeatherDonor == 0;
+
+        var (h, m) = mapSettings.GetEorzeaTimeOfDay();
+        bm.TimeFrozen = mapSettings.IsTimeOverridden() || (live && config.MapTimeForced);
+        bm.EorzeaHour = (ushort)Math.Clamp(h, 0, 23);
+        bm.EorzeaMinute = (byte)Math.Clamp(m, 0, 59);
+
+        bm.BgmId = live && config.MapBgmId != 0 ? config.MapBgmId : mapSettings.GetCurrentBgm();
+        bm.StageLightsOut = lightsOut.StageLightsSuppressed;
+        bm.HideVfx = lightsOut.VfxSuppressed;
+        bm.RemoveNpcs = loaded && config.MapRemoveNpcs;
+        bm.HideQuestSigns = loaded && config.MapHideQuestSigns;
+
+        // 机关与图层：与 SavePhasePreset 相同的收集逻辑。
+        if (loaded)
+        {
+            uint lz = zoneLoad.CurrentLoadedZone;
+            var slots = mapEffects.GetZoneSlots(lz);
+            foreach (var s in slots)
+            {
+                var st = mapEffects.GetCurrentState(s.Slot);
+                if (st.HasValue) bm.Effects.Add(new MapPhaseEffect { Slot = s.Slot, State = st.Value });
+            }
+            foreach (var (id, phase) in mapEffects.GetActiveFestivals())
+                bm.Festivals.Add(new MapPhaseFestival { Id = id, Phase = phase });
+            foreach (var s in slots)
+                if (s.LayoutId != 0 && !meHidden.Contains(s.LayoutId)) bm.ShownSlotObjects.Add(s.Slot);
+            bm.HiddenLayers = new List<uint>(req.HiddenLayers ?? new List<uint>());
+        }
+        return bm;
+    }
+
+    private bool IsBookmarkSceneCurrent(PhotoBookmark bm)
+    {
+        if (!zoneLoad.IsZoneLoaded || zoneLoad.IsTransitioning) return false;
+        string? cur = CurrentStageKey();
+        if (!string.IsNullOrEmpty(bm.StageBg)) return cur == bm.StageBg;
+        return cur == null && zoneLoad.ActiveStageBg == null && zoneLoad.CurrentLoadedZone == bm.TerritoryId
+               && (bm.LayoutKey == 0 || CurrentLayoutKeyValue() == bm.LayoutKey);
+    }
+
+    private void LoadPhotoBookmark(PhotoBookmark bm)
+    {
+        if (!relay.IsSessionActive)
+        {
+            if (!config.FavoriteAutoStartSolo)
+            {
+                chat.Print("[HMSync] 请先开启单人会话或创建房间后再加载收藏场景。");
+                return;
+            }
+            DoStartSolo();
+            if (!relay.IsSessionActive) return;   // DoStartSolo 已在聊天框说明原因
+        }
+        if (!relay.HasMapAuthority)
+        {
+            chat.Print("[HMSync] 只有房主或单人模式下才能加载收藏场景。");
+            return;
+        }
+
+        if (IsBookmarkSceneCurrent(bm))
+        {
+            pendingBookmark = null;
+            ApplyBookmarkSceneState(bm);   // 同一场景：直接切机位/天气/时间/机关，不重新加载
+            return;
+        }
+
+        pendingBookmark = bm;
+        pendingBookmarkStartGen = zoneLoad.LoadGeneration;
+        pendingBookmarkSettleFrames = 90;
+        pendingBookmarkTimeout = 600;
+        pendingBookmarkHardCap = 3600;
+
+        if (!string.IsNullOrEmpty(bm.StageBg))
+        {
+            var stage = FindStageByKey(bm.StageBg);
+            if (stage == null)
+            {
+                pendingBookmark = null;
+                chat.Print("[HMSync] 找不到收藏里的过场舞台，可能已不在当前版本的场景列表中。");
+                return;
+            }
+            uint donor = clientState.TerritoryType != 0 ? clientState.TerritoryType : 1u;   // 与 OnLoadCutscene 相同：当前地图作为 donor
+            dressing.Arm(stage.DressingRow);
+            cutscene.LoadStage(stage, donor, DoLoad);
+            dressing.Disarm();
+        }
+        else if (bm.LayoutKey != 0) LoadWithLayoutKey(bm.TerritoryId, bm.LayoutKey);
+        else DoLoad(bm.TerritoryId);
+    }
+
+    private void TickPendingBookmark()
+    {
+        var bm = pendingBookmark;
+        if (bm == null) return;
+        if (!relay.IsSessionActive || --pendingBookmarkHardCap <= 0) { pendingBookmark = null; return; }
+
+        // 换布局版本时会先经过旅馆（177）再冷加载目标，中转期间不算到达。
+        bool zoneLoadedNow = zoneLoad.IsZoneLoaded && !zoneLoad.IsTransitioning
+                             && zoneLoad.LoadGeneration != pendingBookmarkStartGen
+                             && keyedDelay < 0
+                             && (zoneLoad.CurrentLoadedZone != LayoutHopZone || bm.TerritoryId == LayoutHopZone);
+        if (!zoneLoadedNow)
+        {
+            if (--pendingBookmarkTimeout <= 0)
+            {
+                pendingBookmark = null;
+                chat.Print("[HMSync] 收藏场景「" + bm.Name + "」加载超时，未还原机位与天气。");
+            }
+            return;
+        }
+        // 目标一致性校验：如果载入途中玩家手动切去了别的地图/过场，放弃旧的待还原收藏，避免误套机位和机关。
+        bool matchesTarget = !string.IsNullOrEmpty(bm.StageBg)
+            ? CurrentStageKey() == bm.StageBg
+            : zoneLoad.ActiveStageBg == null && zoneLoad.CurrentLoadedZone == bm.TerritoryId;
+        if (!matchesTarget)
+        {
+            pendingBookmark = null;
+            return;
+        }
+        if (pendingBookmarkSettleFrames > 0) { pendingBookmarkSettleFrames--; return; }
+        // 加载后的 Reassert 会重写天气、BGM 和 NPC 隐藏；开场机关状态会重写机关。等它们先落地。
+        if (mapReassertCountdown > 0 || (meOpeningPending && mapEffects.DirectorReady)) return;
+
+        pendingBookmark = null;
+        ApplyBookmarkSceneState(bm);
+    }
+
+    private void ApplyBookmarkSceneState(PhotoBookmark bm)
+    {
+        if (!config.FavoriteAutoApplySceneState)
+        {
+            chat.Print("[HMSync] 已加载收藏场景「" + bm.Name + "」（未开启自动还原机位、天气等）。");
+            return;
+        }
+        if (!relay.HasMapAuthority || !zoneLoad.IsZoneLoaded) return;
+        uint zone = zoneLoad.CurrentLoadedZone;
+
+        // 1. 机位（第 4 位是朝向，传送保持期间一并保持）。
+        if (bm.ApplyPosition && bm.Position is { Length: >= 3 } p)
+            DoTeleport(new System.Numerics.Vector3(p[0], p[1], p[2]), p.Length >= 4 ? p[3] : null);
+
+        // 2. 天气：按收藏时的写入方式路由。原生写入但天气不在当前天气库时改走自动路由，避免写出黑天。
+        byte? pushWeather = null;
+        uint? pushDonor = null;
+        if (bm.ApplyWeather)
+        {
+            var mode = bm.WeatherNative ? WeatherApplyMode.Native
+                     : bm.WeatherDonor != 0 ? WeatherApplyMode.Graft : WeatherApplyMode.Auto;
+            if (mode == WeatherApplyMode.Native && bm.WeatherId != 0 && !mapSettings.IsWeatherInLoadedBank(bm.WeatherId))
+                mode = WeatherApplyMode.Auto;
+            ApplyRoutedWeather(new MapWeatherCommand(bm.WeatherId, bm.WeatherDonor, mode));
+            config.MapWeatherId = bm.WeatherId;
+            config.MapWeatherDonor = bm.WeatherDonor;
+            config.MapWeatherForced = true;
+            mapSettings.WeatherForced = true;
+            pushWeather = bm.WeatherId;
+            pushDonor = bm.WeatherDonor;
+        }
+
+        // 3. 时间：冻结到收藏时刻，或取消冻结。
+        if (bm.ApplyTime)
+            ApplyHostTimeLocal((ushort)Math.Min((int)bm.EorzeaHour, 23), (byte)Math.Min((int)bm.EorzeaMinute, 59), bm.TimeFrozen);
+
+        // 4. 音乐与氛围。
+        if (bm.ApplyAtmosphere)
+        {
+            if (bm.BgmId != 0)
+            {
+                config.MapBgmId = bm.BgmId;
+                mapSettings.PlayBgm(bm.BgmId);
+            }
+            if (lightsOut.StageLightsSuppressed != bm.StageLightsOut) lightsOut.ToggleStageLights();
+            if (lightsOut.VfxSuppressed != bm.HideVfx) lightsOut.ToggleVfx();
+            config.MapRemoveNpcs = bm.RemoveNpcs;
+            config.MapHideQuestSigns = bm.HideQuestSigns;
+            config.SaveNpcHideCache(zone);
+        }
+
+        // 5. 机关与图层。
+        int effectsApplied = 0;
+        bool effectsSkipped = false;
+        if (bm.ApplyMapEffects)
+        {
+            ui.ApplySceneLayers(zone, bm.HiddenLayers);
+            SetMapEffectObjectsHidden(zone, true);
+            foreach (var slot in bm.ShownSlotObjects) ShowMapEffectObject(zone, slot);
+            if (bm.Festivals.Count > 0)
+                mapEffects.SetFestivals(bm.Festivals.ConvertAll(f => (f.Id, f.Phase)));
+            if (mapEffects.DirectorReady)
+            {
+                foreach (var e in bm.Effects)
+                    if (mapEffects.Apply(e.Slot, e.State)) effectsApplied++;
+            }
+            effectsSkipped = bm.Effects.Count > 0 && effectsApplied == 0;
+        }
+
+        // 一次性广播：显式天气按原值透传（刚写入的天气引擎还没显示出来，读回会落后一拍）。
+        if (bm.ApplyWeather || bm.ApplyTime || bm.ApplyAtmosphere)
+        {
+            PushMapState(pushWeather, pushDonor, bm.ApplyWeather ? true : null);
+            if (bm.ApplyWeather) ArmMapNudge(pushWeather, pushDonor);
+        }
+        config.Save();
+
+        chat.Print("[HMSync] 已载入收藏场景「" + bm.Name + "」。" +
+                   (effectsSkipped ? (config.EnableMapEffects ? "（副本控制器未就绪，机关未切换）" : "（未开启“启用副本机关”，机关未切换）") : ""));
+    }
+
     private bool meOpeningPending;
     private int meOpeningDelay;
 
@@ -1395,7 +1712,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         var preset = new MapPhasePreset
         {
             Name = string.IsNullOrWhiteSpace(name) ? "阶段 " + DateTime.Now.ToString("HH:mm:ss") : name.Trim(),
-            Weather = mapSettings.GetActiveWeather(),
+            Weather = mapSettings.GetDisplayWeather(),   // 外来预设/嫁接生效时存用户选的天气，而不是引擎里的本图默认字节
             HiddenLayers = new List<uint>(hiddenLayers),
         };
         foreach (var s in mapEffects.GetZoneSlots(territory))
@@ -1435,18 +1752,36 @@ public sealed class HMSyncPlugin : IDalamudPlugin
                 // Always re-apply, even when the stored state already matches: the stored value can be right while
                 // the SGB never played that timeline (written before the instance streamed in).
                 if (mapEffects.Apply(e.Slot, e.State)) applied++;
-        if (preset.WeatherNative && preset.Weather != 0)
-        {
-            mapSettings.SetWeatherOrGraft(0);              // drop any HMS cram/graft first so it doesn't override the sky
-            mapSettings.ApplyWeather(preset.Weather);
-        }
-        else if (preset.WeatherNone) mapSettings.SetWeatherOrGraft(0);
+        // 天气：原生 / 无天气 / 本图默认一律原生写入（SetWeatherNativeOnly 先停掉 cram/graft），不让外来昼夜表劫持；
+        // 普通天气在本图天气库内也原生写入，否则走预设/嫁接。有天气变更时取消待执行的 Reassert 并记为显式指定。
+        byte? presetWeather = null;
+        bool presetNative = false;
+        if (preset.WeatherNative && preset.Weather != 0) { presetWeather = preset.Weather; presetNative = true; }
+        else if (preset.WeatherNone) { presetWeather = 0; presetNative = true; }
         else if (preset.WeatherZoneDefault && zone != 0)
         {
             var w = mapSettings.GetDefaultWeather(zone);
-            if (w != 0) mapSettings.SetWeatherOrGraft(w);
+            if (w != 0) { presetWeather = w; presetNative = true; }
         }
-        else if (preset.Weather != 0) mapSettings.SetWeatherOrGraft(preset.Weather);
+        else if (preset.Weather != 0)
+        {
+            presetWeather = preset.Weather;
+            presetNative = mapSettings.IsWeatherInLoadedBank(preset.Weather);
+        }
+        if (presetWeather is byte pw)
+        {
+            if (presetNative) mapSettings.SetWeatherNativeOnly(pw);
+            else mapSettings.SetWeatherOrGraft(pw);
+            config.MapWeatherId = pw;
+            config.MapWeatherDonor = 0;
+            config.MapWeatherForced = true;
+            mapSettings.WeatherForced = true;
+            if (MapApplyLive)
+            {
+                PushMapState(pw, 0, weatherForcedOverride: true);
+                ArmMapNudge(pw, 0);
+            }
+        }
         if (preset.Festivals.Count > 0)
             mapEffects.SetFestivals(preset.Festivals.ConvertAll(f => (f.Id, f.Phase)));
         chat.Print("[HMSync] 已应用阶段预设“" + preset.Name + "”" +
@@ -2427,6 +2762,12 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             return false;
         }
         ClearTargetsOnStart();   // S327f: prevent focus-target interaction softlock behind the filter
+        // b327/b329: 锁死心跳包里的坐标为起跳原点，避免虚拟地图坐标上报服务器
+        {
+            var lp = objectTable.LocalPlayer;
+            if (lp != null) packetFilter.SetHeartbeatPin(lp.Position, lp.Rotation);
+            else packetFilter.SetHeartbeatPin(null, 0f);
+        }
         packetFilter.Enable();
         sayFilter.Active = true;   // S328v: hide non-session /say + range-cull members
         PrepareSayPassthrough();   // S328p: version-check + configure opcodes + arm (fail-closed if unverified/patched)
@@ -2605,6 +2946,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         config.MapWeatherForced = false;   // NB-44: a fresh load carries NO explicit pick → the load reassert ships forced=false → peers keep their own native sky
         mapSettings.WeatherId = 0;  // service copy too, so post-load Reassert resolves the NEW zone's default
         mapSettings.WeatherDonor = 0;
+        mapSettings.WeatherForced = false;   // 显式指定不跨地图保留，Reassert 回到本图默认天气
         // WEATHER-CRAM (2026-08-16): a crammed foreign sky (WeatherCramService restamp) must NOT ride across a map
         // change. The restamp hook keeps stamping the captured donor block every frame regardless of zone, so without
         // this the new map loads under the old zone's crammed sky (user report: "not cleared by map change"). Stop the
@@ -2713,6 +3055,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         config.MapWeatherId = 0;         // 0 = default/atmospheric
         config.MapWeatherDonor = 0;      // b183: clear the day/night graft donor (cross-session leak guard)
         config.MapWeatherForced = false; // NB-44: no explicit pick carries into a later session (cross-session leak guard)
+        mapSettings.WeatherForced = false;
         config.MapTimeForced = false;
         config.MapEorzeaHour = 12;       // config default is noon, not 0
         config.MapEorzeaMinute = 0;
@@ -3523,13 +3866,16 @@ public sealed class HMSyncPlugin : IDalamudPlugin
 
     // Teleport the local player to an XYZ target (the Show-coordinates Teleport button). Same SetPosition write the
     // spawn/noclip paths use; only invoked from a loaded-zone context (the UI gates it there).
-    private unsafe void DoTeleport(System.Numerics.Vector3 pos)
+    // facing 非空时同时设置朝向，并在传送保持期间一并保持（拍照收藏的机位还原）。
+    private unsafe void DoTeleport(System.Numerics.Vector3 pos, float? facing = null)
     {
         var player = objectTable.LocalPlayer;
         if (player == null) return;
         var go = (FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)player.Address;
         go->SetPosition(pos.X, pos.Y, pos.Z);          // immediate...
+        if (facing.HasValue && float.IsFinite(facing.Value)) go->SetRotation(facing.Value);
         teleportHoldTarget = pos; teleportHoldFrames = 12;   // ...and hold, so the engine doesn't re-ground/revert it
+        teleportHoldRotation = facing.HasValue && float.IsFinite(facing.Value) ? facing : null;
     }
 
     // Teleport the local player N units along their current facing (the "Teleport forward" button). Reads the live
@@ -3557,6 +3903,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         var go = (FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)player.Address;
         var t = teleportHoldTarget!.Value;
         go->SetPosition(t.X, t.Y, t.Z);
+        if (teleportHoldRotation.HasValue) go->SetRotation(teleportHoldRotation.Value);
     }
 
     // Capture the local player's current position as the user spawn for a territory (persisted). Territory 0 = the
@@ -4233,34 +4580,6 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         // 0 = static weather (no graft), the default for every plain weather pick. Peers re-engage the SAME embedded graft.
         // b184: resolve the donor BEFORE the weather — a live graft changes how "reality" must be read (see below).
         uint effectiveDonor = donorOverride ?? config.MapWeatherDonor;
-        byte effectiveWeather;
-        if (weatherOverride.HasValue)
-        {
-            effectiveWeather = weatherOverride.Value;
-        }
-        else if (effectiveDonor != 0)
-        {
-            // b184 FIX — a day/night graft is active. The "broadcast reality" rule (read GetActiveWeather) is WRONG here:
-            // SetWeatherOrGraft's marching branch only LoadKeyframeSet+SetKfReplay — it NEVER writes the displayed weather
-            // byte (EnvManager+0x26), so GetActiveWeather() returns the NATIVE byte, not the crammed intent. On a
-            // non-override re-push (every host time-slider drag / freeze / unfreeze routes through SetHostTime→PushMapState()
-            // with no override), shipping that native byte made the peer re-apply SetWeatherOrGraft(nativeByte, donor);
-            // IsTimeMarching(nativeByte, donor) fails → StopKfGraft → the peer's sky freezes while the host keeps marching.
-            // For a graft the truth is the (weather, donor) INTENT, so broadcast the stored crammed id.
-            effectiveWeather = config.MapWeatherId;
-        }
-        else if (zoneLoad.IsZoneLoaded)
-        {
-            effectiveWeather = mapSettings.GetActiveWeather();
-        }
-        else
-        {
-            // No synthetic map loaded, so live weather is the open world's and irrelevant to peers. Fall back to
-            // the stored pick, resolved to the zone's native only when nothing is stored.
-            effectiveWeather = config.MapWeatherId;
-            if (effectiveWeather == 0)
-                effectiveWeather = mapSettings.GetDefaultWeather(zoneLoad.CurrentLoadedZone);
-        }
         // NB-44: is this weather an EXPLICIT host pick (imposed on peers) or the zone's native baseline (peers keep their
         // own natively-loaded sky)? The pick funnels (DoMapWeather/setweather) pass true; every other push (map load
         // reassert, time/BGM/NPC changes) reads the sticky config flag, which is set true on a pick and reset false on
@@ -4268,6 +4587,18 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         // so the peer resolves its OWN deterministic native weather instead of re-routing the host's byte (the 1010
         // Magna Glacies desync: the peer grafted a marching city "Fair Skies" over the host's fixed dungeon one).
         bool effectiveForced = weatherForcedOverride ?? config.MapWeatherForced;
+        // 广播天气的解析规则见 WeatherRouting.ResolveEffectivePushWeather：
+        //   • 显式指定透传（weatherOverride）。
+        //   • b184：嫁接中（donor != 0）广播已存的天气。嫁接从不写引擎显示字节（EnvManager+0x26），读回来的是本图原生值，
+        //     对端会因 IsTimeMarching(原生值, donor) 失败而停掉嫁接。
+        //   • 已加载地图：外来 cram/graft 生效且 donor == 0 时广播显示天气，不能读回原生字节把对端刷回默认；
+        //     显式无天气保持 0；其余广播引擎当前天气（"broadcast reality"）。
+        //   • 未加载虚拟地图：读到的是开放世界天气，与对端无关，回退到已存天气，为空时用本图默认天气。
+        bool zoneLoaded = zoneLoad.IsZoneLoaded;
+        byte effectiveWeather = WeatherRouting.ResolveEffectivePushWeather(
+            weatherOverride, effectiveDonor, config.MapWeatherId, effectiveForced, zoneLoaded,
+            mapSettings.IsWeatherOverridden, mapSettings.GetDisplayWeather(), mapSettings.GetActiveWeather(),
+            zoneLoaded ? (byte)0 : mapSettings.GetDefaultWeather(zoneLoad.CurrentLoadedZone));
         stateCapture.MapState.WeatherId = effectiveWeather;
         stateCapture.MapState.WeatherDonor = effectiveDonor;
         stateCapture.MapState.WeatherForced = effectiveForced;
@@ -4290,6 +4621,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         // Keep the service's own copy in sync (used by Reassert after a load).
         mapSettings.WeatherId = effectiveWeather;
         mapSettings.WeatherDonor = effectiveDonor;
+        mapSettings.WeatherForced = effectiveForced;
         mapSettings.TimeForced = config.MapTimeForced;
         mapSettings.EorzeaHour = config.MapEorzeaHour;
         mapSettings.EorzeaMinute = config.MapEorzeaMinute;
@@ -4313,35 +4645,58 @@ public sealed class HMSyncPlugin : IDalamudPlugin
     private void DoMapWeather(string? arg)
     {
         // Weather is a purely-local cinematic write (EnvManager for the zone you're standing in), so it needs neither a
-        // session nor a loaded synthetic map. OUT of a session with Debug mode on, treat it as a standalone local scene
-        // tweak: apply live but don't persist it as the saved map weather and don't broadcast (there are no peers).
-        bool localCinematic = !relay.IsSessionActive && config.ShowDebugCommands;
+        // session nor a loaded synthetic map. With no session, or as the host before a virtual map is loaded, treat it as
+        // a local scene tweak on the real zone (same rule as the UI's local mode): apply live but don't persist it as the
+        // saved map weather and don't broadcast.
+        bool localCinematic = !relay.IsSessionActive || (relay.HasMapAuthority && !zoneLoad.IsZoneLoaded);
         if (!relay.HasMapAuthority && !localCinematic) { chat.Print("[HMSync] Only the host can set map weather."); return; }
-        // b183: optional second token = day/night sky-graft donor tt ("mapweather <id> <donor>"). Absent/0 = static weather
-        // (the plain manual case). The UI's city sky-variant chip passes the donor so the graft engages + broadcasts.
-        var toks = (arg ?? "").Trim().Split(new[] { ' ' }, System.StringSplitOptions.RemoveEmptyEntries);
-        if (toks.Length == 0 || !byte.TryParse(toks[0], out var wid))
-        { chat.Print("[HMSync] Usage: /hms mapweather <id> [donor] (0 = None/atmospheric)."); return; }
-        uint donor = 0;
-        if (toks.Length > 1) uint.TryParse(toks[1], out donor);
+        // 参数：<id> [donor] [native|preset|graft]，或 <id> <native|preset|graft>。b183：donor 为昼夜嫁接来源 tt，
+        // 0 = 静态天气。UI 的城市天空变体按钮会带 donor，嫁接随之生效并广播。
+        if (!WeatherRouting.TryParseMapWeatherArgs(arg, out var cmd))
+        { chat.Print("[HMSync] Usage: /hms mapweather <id> [donor] [native|preset|graft] (0 = None/atmospheric)."); return; }
+        byte wid = cmd.WeatherId;
+        uint donor = cmd.Donor;
         if (localCinematic)
         {
-            // Local-only: apply live via the crash-safe route, no config write, no PushMapState/ArmMapNudge (no peers).
-            mapSettings.SetWeatherOrGraft(wid, donor);
+            // Local-only: apply live via the routed lever, no config write, no PushMapState/ArmMapNudge (no peers).
+            var localResult = ApplyRoutedWeather(cmd);
             chat.Print("[HMSync] Weather set to " + mapSettings.WeatherName(wid) + " (local).");
+            if (config.ShowDebugCommands) chat.Print(localResult);
             return;
         }
         config.MapWeatherId = wid;
         config.MapWeatherDonor = donor;
         config.MapWeatherForced = true;   // NB-44: this is an EXPLICIT host pick — peers must apply it (incl. an explicit None=0). Reset to false on the next zone load.
+        mapSettings.WeatherForced = true;
         // v0.7.475: apply BEFORE PushMapState. PushMapState now broadcasts the LIVE sky, so pushing first would
         // ship the PREVIOUS weather and every change would land on peers exactly one pick late. (The UI's Pick()
         // already applied-then-broadcast; this path was the odd one out.)
-        // b183: route the live host apply through the donor-aware graft lever so the host sees the same day/night sky it ships.
-        if (MapApplyLive) mapSettings.SetWeatherOrGraft(wid, donor);   // apply live only in-session on a loaded map
+        string? result = MapApplyLive ? ApplyRoutedWeather(cmd) : null;   // apply live only in-session on a loaded map
         PushMapState(wid, donor, weatherForcedOverride: true);   // verbatim: the pick is intent, not something to read back off a lagging engine field; NB-44 force it on peers
         ArmMapNudge(wid, donor);    // NB-40: re-broadcast the pick a couple more times so a dropped/not-ready first emit still lands on peers
-        if (config.ShowDebugCommands) chat.Print("[HMSync] Map weather set to " + mapSettings.WeatherName(wid) + (MapApplyLive ? "." : " (saved, applies on map load)."));
+        if (config.ShowDebugCommands)
+            chat.Print("[HMSync] Map weather set to " + mapSettings.WeatherName(wid) + (MapApplyLive ? ". " + result : " (saved, applies on map load)."));
+    }
+
+    // 按 WeatherRouting.ResolveApplyAction 分派天气写入：本图天气库内（Auto）、显式 native 与无天气走原生写入，
+    // 外来天气按 preset / 昼夜表 / donor 走静态预设或嫁接。
+    private string ApplyRoutedWeather(MapWeatherCommand cmd)
+    {
+        var action = WeatherRouting.ResolveApplyAction(cmd.WeatherId, cmd.Donor, cmd.Mode,
+            mapSettings.IsWeatherInLoadedBank(cmd.WeatherId), mapSettings.HasTimeMarchingSet(cmd.WeatherId));
+        return action switch
+        {
+            WeatherRouteAction.NativeOnly => mapSettings.SetWeatherNativeOnly(cmd.WeatherId),
+            WeatherRouteAction.UnifiedStatic => mapSettings.SetWeatherUnified(cmd.WeatherId),
+            _ => mapSettings.SetWeatherOrGraft(cmd.WeatherId, cmd.Donor),
+        };
+    }
+
+    // 房主时间设置的本地部分：写 config 并冻结/释放时间，不广播（调用方负责 PushMapState）。
+    private void ApplyHostTimeLocal(ushort hour, byte minute, bool forced)
+    {
+        config.MapEorzeaHour = hour; config.MapEorzeaMinute = minute; config.MapTimeForced = forced;
+        if (forced) mapSettings.ApplyTime(hour, minute); else mapSettings.DisableTimeOverride();
     }
 
     private void DoMapTime(string? arg)
@@ -5137,6 +5492,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
                     config.MapWeatherId = inherited.MapWeatherId;
                     config.MapWeatherDonor = inherited.MapWeatherDonor;
                     config.MapWeatherForced = inherited.MapWeatherForced;
+                    mapSettings.WeatherForced = inherited.MapWeatherForced;
                     stateCapture.MapState.TimeForced = inherited.MapTimeForced;
                     stateCapture.MapState.EorzeaHour = inherited.MapEorzeaHour;
                     stateCapture.MapState.EorzeaMinute = inherited.MapEorzeaMinute;
@@ -5643,7 +5999,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         // Safety: revert zone if loaded to prevent character getting stuck
         if (zoneLoad.IsZoneLoaded)
         {
-            try { zoneLoad.Revert(); }
+            try { zoneLoad.Revert(unloading: true); }   // b328: write home now; the deferred restore cannot run after unload
             catch (Exception ex) { log.Error("[HMSync] Safety revert failed: " + ex.Message); }
         }
 

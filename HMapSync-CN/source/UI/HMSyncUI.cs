@@ -76,6 +76,24 @@ public class HMSyncUI
     private bool focusCarpetTab;   // v0.7.252: the carpet bar's Settings button jumps to the Carpet tab
     private bool focusSessionTab = true;   // S329c: force Session as the default tab on open (not Character/last-used)
     private bool focusConfigTab;   // installer "Settings" button (UiBuilder.OpenConfigUi) jumps to the Config tab
+    private bool focusFavoritesTab;   // 打开主窗口时（DefaultToFavoritesTab）或点“收藏当前”时跳到「★ 收藏夹」
+
+    // ── 拍照收藏夹 ── 抓取由插件同步执行（读当前场景与机位）；载入由插件排到主线程，跨场景时等加载稳定后再还原状态。
+    public Func<PhotoBookmarkCaptureRequest, PhotoBookmark>? CapturePhotoBookmark;
+    public Action<PhotoBookmark>? LoadPhotoBookmark;
+    private string favSearch = "";
+    private string favActiveTag = PhotoBookmarkCodec.AllTag;
+    private bool favOnlyPinned;
+    private bool favFormOpen;                 // 内联“收藏当前拍照场景”表单
+    private string favFormName = "";
+    private string favFormTag = PhotoBookmarkCodec.DefaultTag;
+    private string favFormNote = "";
+    private bool favFormPos = true, favFormWeatherTime = true, favFormAtmos, favFormEffects;
+    private string? favEditId;                // 正在内联编辑的收藏
+    private string favEditName = "", favEditTag = "", favEditNote = "";
+    private string favStatus = "";            // 面板内的临时状态反馈（导入/分享/删除结果）
+    private bool favStatusError;
+    private DateTime favStatusUntil = DateTime.MinValue;
 
     // Zone directory wiring (moved from MapsWindow).
     // Called when the user clicks Load on a row. Plugin wires this to DoLoad(id).
@@ -405,15 +423,25 @@ public class HMSyncUI
     }
 
     public void SetStatus(string text) => statusText = text;
-    public void ToggleMain() { showMain = !showMain; if (showMain) focusSessionTab = true; }   // S329c: default to Session on open
+    public void ToggleMain() { showMain = !showMain; if (showMain) FocusDefaultTab(); }   // S329c: default tab on open
+
+    // 打开主窗口时的默认 Tab：开启“默认进入收藏夹”时聚焦「★ 收藏夹」，否则聚焦会话。
+    private void FocusDefaultTab()
+    {
+        focusFavoritesTab = config.DefaultToFavoritesTab;
+        focusSessionTab = !config.DefaultToFavoritesTab;
+    }
 
     // v0.7.400: tab bodies scroll INSIDE a child region, so the tab strip stays PINNED at the top of
     // the window instead of scrolling away with the content - and the scrollbar belongs to the body,
     // so it no longer runs up into the strip. Size (0,0) fills the remaining window area.
     // EndTabBody() must run on EVERY exit path: EndChild is unconditional in ImGui and must match
     // BeginChild one-for-one regardless of what BeginChild returned.
-    private static void BeginTabBody(string id)
+    private void BeginTabBody(string id)
     {
+        // 精简常驻状态条：每个 Tab 的内容区之前画一行，所以跨 Tab 都可见；最小化时整块被裁掉，干脆不画。
+        if (!minimised) DrawTabHeaderStrip();
+
         // v0.7.405 - the child paints its OWN background via ChildBg, replacing the hand-drawn rect
         // that used to sit in the parent window.
         //
@@ -472,6 +500,8 @@ public class HMSyncUI
     public void OpenZones()
     {
         showMain = true;
+        focusSessionTab = false;
+        focusFavoritesTab = false;
         focusZonesTab = true;
     }
 
@@ -479,7 +509,7 @@ public class HMSyncUI
     public void OpenMain()
     {
         showMain = true;
-        focusSessionTab = true;
+        FocusDefaultTab();
     }
 
     // b226: DTR weather readout click-action - pop out the weather-presets window (DrawWeatherPresetsWindow). It's an
@@ -494,6 +524,7 @@ public class HMSyncUI
     {
         showMain = true;
         focusSessionTab = false;   // clear any pending default-to-Session so it can't fight the Config jump on first open
+        focusFavoritesTab = false;
         focusConfigTab = true;
     }
 
@@ -510,10 +541,11 @@ public class HMSyncUI
         // (ImGuiCol_Tab, set below). That's a clean, deliberate tab idiom - and our own accent divider
         // (drawn after EndTabBar, clamped to content) is the only line, with no overrun.
         var acc = Accent();
-        ImGui.PushStyleColor(ImGuiCol.TitleBg, Darken(acc, 0.32f));
-        ImGui.PushStyleColor(ImGuiCol.TitleBgActive, Darken(acc, 0.55f));
+        bool velvet = config.UseVelvetRoseTheme;
+        // 窗口皮肤（柔雾玫瑰色板或原版标题栏强调色），using 保证在 End() 之后、所有路径上配对弹出。
+        using var theme = PushWindowTheme(true);
         ImGui.PushStyleColor(ImGuiCol.TabActive, new Vector4(0f, 0f, 0f, 0f));          // was accent fill; now nil → kills separator
-        ImGui.PushStyleColor(ImGuiCol.TabHovered, Darken(acc, 0.72f));
+        ImGui.PushStyleColor(ImGuiCol.TabHovered, velvet ? Blend(VelvetTabRest, acc, 0.28f) : Darken(acc, 0.72f));
         // v0.7.435 - TAB VALUE LADDER. Previously ImGuiCol.Tab (the UNSELECTED resting colour) was left
         // at ImGui's default grey, which was LIGHTER than the header band and made unselected tabs blend
         // into it. The design fix: unify the band with the body surface (WindowBg, done below), then set
@@ -526,13 +558,13 @@ public class HMSyncUI
             // Vector4* in this ImGui.NET binding and can't be dereferenced outside unsafe context, so
             // we use a constant rather than reading WindowBg's components - the band still matches the
             // body via GetColorU32(ImGuiCol.WindowBg) below, which needs no components.)
-            var tabRest = new Vector4(0.045f, 0.045f, 0.050f, 1f);   // darker than body → recessed tabs
+            var tabRest = velvet ? VelvetTabRest : new Vector4(0.045f, 0.045f, 0.050f, 1f);   // darker than body → recessed tabs
             ImGui.PushStyleColor(ImGuiCol.Tab, tabRest);
             ImGui.PushStyleColor(ImGuiCol.TabUnfocused, tabRest);
             ImGui.PushStyleColor(ImGuiCol.TabUnfocusedActive, new Vector4(0f, 0f, 0f, 0f));   // v0.7.442 - nil, kills the unfocused-window separator too (active tab opens into panel)
         }
 
-        ImGui.SetNextWindowSize(new Vector2(400, 600), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new Vector2(460, 620), ImGuiCond.FirstUseEver);
         // NB-21: minimise clamp. While minimised, force the window height down to just the header band
         // (measured last un-minimised frame); on restore, push the saved full size back once, then let
         // the user resize freely again. Width is preserved in both directions.
@@ -559,7 +591,7 @@ public class HMSyncUI
                 | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse))
         {
             ImGui.End();
-            ImGui.PopStyleColor(7);
+            ImGui.PopStyleColor(5);
             return;
         }
 
@@ -626,9 +658,10 @@ public class HMSyncUI
             // a full-panel red button that swallowed clicks and highlighted on hover.
             barBottomY = ImGui.GetCursorPosY();
 
-            // v0.7.446 tab order: Session · Map Control · Zones · Summons · Carpet · [Packets] · Config.
+            // Tab order: ★ Favourites · Session · Map Control · Zones · Summons · Carpet · [Packets] · Config.
             // Map Control sits next to Session - it holds the loaded-map's live controls (time/weather/
             // BGM/NPC) and spawn point, moved out of Session to keep that tab uncluttered.
+            DrawFavoritesTab();     // 拍照收藏夹：一键载入场景 + 机位/天气/时间/机关
             DrawSessionTab();
             DrawMapControlTab();
             DrawZonesTab();
@@ -666,10 +699,10 @@ public class HMSyncUI
             // Distinct from the tabs: muted red at rest, brighter on hover, so it reads as "close"
             // rather than as one more tab.
             ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 0f);   // v0.7.437 - square, matching the tabs
-            ImGui.PushStyleColor(ImGuiCol.Button,        new Vector4(0.42f, 0.16f, 0.16f, 1f));
-            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.72f, 0.22f, 0.22f, 1f));
-            ImGui.PushStyleColor(ImGuiCol.ButtonActive,  new Vector4(0.85f, 0.28f, 0.28f, 1f));
-            ImGui.PushStyleColor(ImGuiCol.Text,          new Vector4(1f, 0.86f, 0.86f, 1f));
+            ImGui.PushStyleColor(ImGuiCol.Button,        velvet ? new Vector4(0.42f, 0.16f, 0.24f, 1f) : new Vector4(0.42f, 0.16f, 0.16f, 1f));
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, velvet ? new Vector4(0.68f, 0.22f, 0.34f, 1f) : new Vector4(0.72f, 0.22f, 0.22f, 1f));
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive,  velvet ? new Vector4(0.80f, 0.28f, 0.42f, 1f) : new Vector4(0.85f, 0.28f, 0.28f, 1f));
+            ImGui.PushStyleColor(ImGuiCol.Text,          new Vector4(1f, 0.88f, 0.92f, 1f));
             if (ImGui.Button("X##hmsclose", new Vector2(barH, barH)))
                 showMain = false;
             ImGui.PopStyleColor(4);
@@ -684,10 +717,10 @@ public class HMSyncUI
             const float btnGap = 3f;
             ImGui.SetCursorPos(new Vector2(rightX - barH * 2f - btnGap, tabRowY));
             ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 0f);
-            ImGui.PushStyleColor(ImGuiCol.Button,        new Vector4(0.20f, 0.20f, 0.22f, 1f));
-            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.34f, 0.34f, 0.38f, 1f));
-            ImGui.PushStyleColor(ImGuiCol.ButtonActive,  new Vector4(0.44f, 0.44f, 0.50f, 1f));
-            ImGui.PushStyleColor(ImGuiCol.Text,          new Vector4(0.90f, 0.90f, 0.92f, 1f));
+            ImGui.PushStyleColor(ImGuiCol.Button,        velvet ? VelvetButton : new Vector4(0.20f, 0.20f, 0.22f, 1f));
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, velvet ? Blend(VelvetButton, acc, 0.28f) : new Vector4(0.34f, 0.34f, 0.38f, 1f));
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive,  velvet ? Blend(VelvetButton, acc, 0.42f) : new Vector4(0.44f, 0.44f, 0.50f, 1f));
+            ImGui.PushStyleColor(ImGuiCol.Text,          velvet ? VelvetText : new Vector4(0.90f, 0.90f, 0.92f, 1f));
             if (ImGui.Button((minimised ? "+" : "-") + "##hmsmin", new Vector2(barH, barH)))
             {
                 if (!minimised)
@@ -714,7 +747,8 @@ public class HMSyncUI
         // binding. Clamped exactly to the content region, so no overrun past the panel edges.
         {
             var dl = ImGui.GetWindowDrawList();
-            var accCol = ImGui.GetColorU32(Darken(acc, 0.58f));
+            // 柔雾玫瑰模式：1.5px 玫瑰粉细线统一收口 Tab 栏底部。
+            var accCol = ImGui.GetColorU32(velvet ? new Vector4(acc.X, acc.Y, acc.Z, 0.78f) : Darken(acc, 0.58f));
             dl.AddLine(new Vector2(stripLeftX, accentDividerY),
                        new Vector2(stripRightX, accentDividerY), accCol, 1.5f);
         }
@@ -722,7 +756,7 @@ public class HMSyncUI
         ImGui.PopTextWrapPos();
         ImGui.PopStyleVar(2);   // ItemSpacing + TabRounding
         ImGui.End();
-        ImGui.PopStyleColor(7);
+        ImGui.PopStyleColor(5);
     }
 
     // Tab 1: Session - a STATE MACHINE, not a wall of controls. Three faces:
@@ -813,6 +847,546 @@ public class HMSyncUI
         ImGui.EndTabItem();
     }
 
+    // ── ★ 收藏夹：拍照场景库 ─────────────────────────────────────────────────────────────────────────────────────
+    // 搜索 + 标签筛选 + 内联新建表单 + 卡片列表（加载 / 用现场覆盖 / 分享 / 编辑 / 删除）+ 分享码导入导出。
+    private void DrawFavoritesTab()
+    {
+        var tabFlags = ImGuiTabItemFlags.None;
+        if (focusFavoritesTab) { tabFlags = ImGuiTabItemFlags.SetSelected; focusFavoritesTab = false; }
+        if (!ImGui.BeginTabItem("★ 收藏夹##favtab", tabFlags)) return;
+        BeginTabBody("##favbody");
+
+        var all = config.PhotoBookmarks;
+        var style = ImGui.GetStyle();
+
+        // 搜索框 +「+ 收藏当前」（再点一次收起表单）。
+        const string addLabel = "+ 收藏当前";
+        float addW = ImGui.CalcTextSize(addLabel).X + style.FramePadding.X * 2f;
+        ImGui.SetNextItemWidth(-(addW + 6f));
+        ImGui.InputTextWithHint("##favsearch", "搜索名称、地图、标签、备注或 ID…", ref favSearch, 64);
+        ImGui.SameLine(0f, 6f);
+        if (favFormOpen)
+        {
+            if (ImGui.Button("收起##favadd", new Vector2(addW, 0f))) favFormOpen = false;
+        }
+        else if (PrimaryButton(addLabel + "##favadd", new Vector2(addW, 0f))) OpenFavoriteForm();
+
+        // 标签筛选胶囊：全部 + 已有标签 + 仅看置顶。
+        var tags = PhotoBookmarkCodec.DistinctTags(all);
+        if (favActiveTag != PhotoBookmarkCodec.AllTag && !tags.Contains(favActiveTag)) favActiveTag = PhotoBookmarkCodec.AllTag;
+        {
+            float avail = ImGui.GetContentRegionAvail().X, x = 0f; const float gap = 6f;
+            bool first = true;
+            bool Chip(string label, string id, bool on)
+            {
+                float w = ImGui.CalcTextSize(label).X + style.FramePadding.X * 2f + 4f;
+                if (!first) { if (x + gap + w > avail) x = 0f; else { ImGui.SameLine(0f, gap); x += gap; } }
+                first = false;
+                PushChipColors(on, false);
+                bool clicked = ImGui.Button(label + "##" + id, new Vector2(w, 0f));
+                ImGui.PopStyleColor(4);
+                x += w;
+                return clicked;
+            }
+            if (Chip(PhotoBookmarkCodec.AllTag, "favtagall", favActiveTag == PhotoBookmarkCodec.AllTag)) favActiveTag = PhotoBookmarkCodec.AllTag;
+            for (int i = 0; i < tags.Count; i++)
+                if (Chip(tags[i], "favtag" + i, favActiveTag == tags[i])) favActiveTag = tags[i];
+            if (Chip("★ 仅看置顶", "favpinned", favOnlyPinned)) favOnlyPinned = !favOnlyPinned;
+        }
+        ImGui.Spacing();
+
+        if (favFormOpen) DrawFavoriteForm();
+
+        // 临时状态反馈条（导入结果、复制分享码、删除等）。
+        if (DateTime.UtcNow < favStatusUntil && favStatus.Length > 0)
+        {
+            var col = favStatusError ? new Vector4(0.95f, 0.45f, 0.45f, 1f) : new Vector4(0.45f, 0.88f, 0.60f, 1f);
+            ImGui.TextColored(col, (favStatusError ? "⚠ " : "● ") + favStatus);
+        }
+
+        var shown = PhotoBookmarkCodec.FilterAndSort(all, favSearch, favActiveTag, favOnlyPinned);
+        if (all.Count == 0)
+        {
+            ImGui.Spacing();
+            ImGui.TextDisabled("还没有拍照收藏。站到喜欢的机位，调好天气、时间和机关后点「+ 收藏当前」，");
+            ImGui.TextDisabled("以后一键就能回到这个场景；也可以在「地图」页给地图或过场点「+收藏」，或导入别人的分享码。");
+        }
+        else if (shown.Count == 0)
+            ImGui.TextDisabled("没有匹配的收藏。");
+
+        PhotoBookmark? toDelete = null;
+        foreach (var bm in shown)
+            if (DrawFavoriteCard(bm)) toDelete = bm;
+        if (toDelete != null)
+        {
+            all.Remove(toDelete);
+            if (favEditId == toDelete.Id) favEditId = null;
+            config.Save();
+            SetFavStatus("已删除「" + toDelete.Name + "」。", false);
+        }
+
+        // 底部工具栏：数量 + 导出全部 + 导入分享码。
+        ImGui.Spacing();
+        InsetSeparator();
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextDisabled(shown.Count == all.Count ? "共 " + all.Count + " 个收藏" : "显示 " + shown.Count + " / " + all.Count + " 个收藏");
+        ImGui.SameLine(0f, 10f);
+        bool any = all.Count > 0;
+        if (!any) ImGui.BeginDisabled();
+        if (ImGui.Button("导出全部##favexport"))
+        {
+            ImGui.SetClipboardText(PhotoBookmarkCodec.EncodeShareCode(all));
+            SetFavStatus("已复制全部 " + all.Count + " 个收藏的分享码到剪贴板。", false);
+        }
+        if (!any) ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip("把全部收藏编码为 HMS1 分享码并复制到剪贴板。");
+        ImGui.SameLine(0f, 6f);
+        if (ImGui.Button("导入分享码##favimport")) ImportFavoritesFromClipboard();
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("读取剪贴板里的 HMS1 分享码并合并进收藏夹（同名同场景的会跳过）。");
+
+        EndTabBody();
+        ImGui.EndTabItem();
+    }
+
+    // 内联“收藏当前拍照场景”表单（套用 BeginPanel 卡片；列表卡片不在面板里，不会嵌套）。
+    private void DrawFavoriteForm()
+    {
+        BeginPanel("★ 收藏当前拍照场景");
+        var (sceneName, sceneId) = CurrentSceneInfo();
+        ImGui.TextDisabled("当前：" + sceneName + (sceneId.Length > 0 ? " · " + sceneId : ""));
+
+        ImGui.SetNextItemWidth(-PanelPad);
+        ImGui.InputTextWithHint("##favformname", "别名（留空则用地图名）", ref favFormName, PhotoBookmarkCodec.MaxNameLength * 4);
+        DrawTagPicker("favform", ref favFormTag);
+        ImGui.SetNextItemWidth(-PanelPad);
+        ImGui.InputTextWithHint("##favformnote", "备注（可选）", ref favFormNote, PhotoBookmarkCodec.MaxNoteLength * 4);
+
+        ImGui.TextDisabled("保存内容");
+        ImGui.Checkbox("机位##favformpos", ref favFormPos);
+        ImGui.SameLine(0f, 12f);
+        ImGui.Checkbox("天气与时间##favformwx", ref favFormWeatherTime);
+        ImGui.SameLine(0f, 12f);
+        ImGui.Checkbox("BGM与灯光##favformatm", ref favFormAtmos);
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("BGM、熄灯、隐藏特效、隐藏 NPC 与任务标记。");
+        ImGui.SameLine(0f, 12f);
+        ImGui.Checkbox("机关与图层##favformfx", ref favFormEffects);
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("机关状态、节日装饰、隐藏的场景图层与机关物体显隐（只对已加载的虚拟地图有效）。");
+
+        ImGui.Spacing();
+        if (PrimaryButton("保存收藏##favformsave", new Vector2(110f, 0f)))
+        {
+            var req = new PhotoBookmarkCaptureRequest
+            {
+                Name = favFormName, Tag = favFormTag, Note = favFormNote,
+                ApplyPosition = favFormPos, ApplyWeatherTime = favFormWeatherTime,
+                ApplyAtmosphere = favFormAtmos, ApplyMapEffects = favFormEffects,
+                HiddenLayers = CurrentHiddenLayerIds(),
+            };
+            var bm = CapturePhotoBookmark?.Invoke(req);
+            if (bm == null || !PhotoBookmarkCodec.Sanitize(bm))
+                SetFavStatus("当前不在任何地图中，无法收藏。", true);
+            else
+            {
+                config.PhotoBookmarks.Insert(0, bm);
+                config.Save();
+                favFormOpen = false;
+                favActiveTag = PhotoBookmarkCodec.AllTag;
+                favOnlyPinned = false;
+                favSearch = "";
+                SetFavStatus("已收藏「" + bm.Name + "」。", false);
+            }
+        }
+        ImGui.SameLine(0f, 8f);
+        if (ImGui.Button("取消##favformcancel", new Vector2(80f, 0f))) favFormOpen = false;
+        EndPanel();
+    }
+
+    // 标签选择：左侧下拉（预设标签 + 已有标签），右侧可直接输入自定义标签。
+    private void DrawTagPicker(string id, ref string tag)
+    {
+        float comboW = 120f * ImGui.GetIO().FontGlobalScale;
+        ImGui.SetNextItemWidth(comboW);
+        string picked = tag;
+        if (ImGui.BeginCombo("##" + id + "tagpick", string.IsNullOrEmpty(tag) ? PhotoBookmarkCodec.DefaultTag : tag))
+        {
+            var options = new List<string> { PhotoBookmarkCodec.DefaultTag };
+            options.AddRange(PhotoBookmarkCodec.DefaultTags);
+            foreach (var t in PhotoBookmarkCodec.DistinctTags(config.PhotoBookmarks))
+                if (!options.Contains(t)) options.Add(t);
+            foreach (var t in options)
+                if (ImGui.Selectable(t + "##" + id + "opt" + t, t == tag)) picked = t;
+            ImGui.EndCombo();
+        }
+        tag = picked;
+        ImGui.SameLine(0f, 6f);
+        ImGui.SetNextItemWidth(-PanelPad);
+        ImGui.InputTextWithHint("##" + id + "tagtext", "自定义标签", ref tag, PhotoBookmarkCodec.MaxTagLength * 4);
+    }
+
+    // 一张收藏卡片。返回 true 表示用户按住 Ctrl 点了删除（由调用方在遍历结束后移除）。
+    private bool DrawFavoriteCard(PhotoBookmark bm)
+    {
+        var acc = Accent();
+        bool velvet = config.UseVelvetRoseTheme;
+        var style = ImGui.GetStyle();
+        var dl = ImGui.GetWindowDrawList();
+        bool delete = false;
+        const float pad = 10f;
+
+        var start = ImGui.GetCursorScreenPos();
+        float cardW = ImGui.GetContentRegionAvail().X;
+        dl.ChannelsSplit(2);
+        dl.ChannelsSetCurrent(1);   // 控件在前景通道，卡片底和描边最后补到背景通道
+        ImGui.PushID("favcard" + bm.Id);
+        ImGui.Dummy(new Vector2(0f, 3f));
+        ImGui.Indent(pad);
+
+        // 第一行：置顶星标 + 别名 + 标签徽章 …… 右侧动作组（加载 + 4 个等宽图标按钮）。
+        float fh = ImGui.GetFrameHeight();
+        float loadW = ImGui.CalcTextSize("加载").X + style.FramePadding.X * 2f;
+        const float gap = 4f;
+        float groupW = loadW + fh * 4f + gap * 4f;
+        float rowX = ImGui.GetCursorPosX();
+        float rowAvail = cardW - pad * 2f;
+
+        ImGui.AlignTextToFramePadding();
+        ImGui.PushStyleColor(ImGuiCol.Text, bm.Pinned ? acc : DimGlyph());
+        if (ImGui.Selectable((bm.Pinned ? "★" : "☆") + "##pin", false, ImGuiSelectableFlags.None, new Vector2(16f, 0f)))
+        {
+            bm.Pinned = !bm.Pinned;
+            config.Save();
+        }
+        ImGui.PopStyleColor();
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(bm.Pinned ? "取消置顶" : "置顶");
+
+        ImGui.SameLine(0f, 6f);
+        float tagW = ImGui.CalcTextSize(bm.Tag).X + 12f;
+        float nameMax = rowAvail - groupW - (16f + 6f) - tagW - 16f;
+        string name = FitText(bm.Name, nameMax);
+        ImGui.PushTextWrapPos(-1f);
+        ImGui.TextColored(velvet ? VelvetText : new Vector4(0.95f, 0.95f, 0.97f, 1f), name);
+        ImGui.PopTextWrapPos();
+        if (name != bm.Name && ImGui.IsItemHovered()) ImGui.SetTooltip(bm.Name);
+        ImGui.SameLine(0f, 8f);
+        DrawBadge(bm.Tag, acc);
+
+        ImGui.SameLine();
+        ImGui.SetCursorPosX(Math.Max(ImGui.GetCursorPosX(), rowX + rowAvail - groupW));
+        bool canLoad = !relay.IsSessionActive || relay.HasMapAuthority;
+        if (PrimaryButton("加载##load", new Vector2(loadW, 0f), canLoad))
+        {
+            LoadPhotoBookmark?.Invoke(bm);
+            SetFavStatus("正在载入「" + bm.Name + "」…", false);
+        }
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip(canLoad ? "加载场景并还原保存的机位、天气、时间与机关" : "只有房主或单人模式下才能加载收藏场景");
+        ImGui.SameLine(0f, gap);
+        if (ImGuiComponents.IconButton("##upd", FontAwesomeIcon.Sync, new Vector2(fh, fh))) UpdateFavoriteFromScene(bm);
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("用当前现场覆盖更新：地图、机位、天气、时间与机关");
+        ImGui.SameLine(0f, gap);
+        if (ImGuiComponents.IconButton("##share", FontAwesomeIcon.ShareAlt, new Vector2(fh, fh)))
+        {
+            ImGui.SetClipboardText(PhotoBookmarkCodec.EncodeShareCode(new[] { bm }));
+            SetFavStatus("已复制「" + bm.Name + "」的分享码到剪贴板。", false);
+        }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("复制这一条收藏的 HMS1 分享码");
+        ImGui.SameLine(0f, gap);
+        bool editing = favEditId == bm.Id;
+        if (ImGuiComponents.IconButton("##edit", FontAwesomeIcon.Pen, new Vector2(fh, fh)))
+        {
+            if (editing) favEditId = null;
+            else { favEditId = bm.Id; favEditName = bm.Name; favEditTag = bm.Tag; favEditNote = bm.Note; }
+            editing = !editing;
+        }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(editing ? "收起编辑" : "编辑名称、标签与备注");
+        ImGui.SameLine(0f, gap);
+        bool ctrl = ImGui.GetIO().KeyCtrl;
+        if (!ctrl) ImGui.BeginDisabled();
+        if (ImGuiComponents.IconButton("##del", FontAwesomeIcon.Times, new Vector2(fh, fh))) delete = true;
+        if (!ctrl) ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip("按住 Ctrl 删除");
+
+        // 第二行：地图/舞台名 + #ID + 类型。
+        string idText = bm.TerritoryId != 0 ? "#" + bm.TerritoryId : "#" + StageTag(bm.StageBg);
+        string kind = !string.IsNullOrEmpty(bm.StageBg) ? "过场舞台" : bm.LayoutKey != 0 ? "布局版本 " + bm.LayoutKey : "普通地图";
+        string zoneName = bm.ZoneDisplayName.Length > 0 ? bm.ZoneDisplayName : (MapSettings?.GetZoneName(bm.TerritoryId) ?? "");
+        ImGui.PushTextWrapPos(-1f);
+        ImGui.TextDisabled(FitText(zoneName + "  " + idText + "  · " + kind, rowAvail));
+        ImGui.PopTextWrapPos();
+
+        // 第三行：只列出勾选生效的内容。
+        DrawInfoPills(FavoriteSummary(bm), rowAvail);
+
+        // 第四行：备注，或内联编辑。
+        if (editing)
+        {
+            ImGui.Spacing();
+            ImGui.SetNextItemWidth(-pad);
+            ImGui.InputTextWithHint("##editname", "别名", ref favEditName, PhotoBookmarkCodec.MaxNameLength * 4);
+            DrawTagPicker("favedit", ref favEditTag);
+            ImGui.SetNextItemWidth(-pad);
+            ImGui.InputTextWithHint("##editnote", "备注（可选）", ref favEditNote, PhotoBookmarkCodec.MaxNoteLength * 4);
+            if (PrimaryButton("保存##editsave", new Vector2(80f, 0f)))
+            {
+                bm.Name = favEditName;
+                bm.Tag = favEditTag;
+                bm.Note = favEditNote;
+                PhotoBookmarkCodec.Sanitize(bm);
+                bm.UpdatedAtUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                config.Save();
+                favEditId = null;
+            }
+            ImGui.SameLine(0f, 8f);
+            if (ImGui.Button("取消##editcancel", new Vector2(80f, 0f))) favEditId = null;
+        }
+        else if (bm.Note.Length > 0)
+        {
+            ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + rowAvail);
+            ImGui.TextColored(velvet ? new Vector4(0.80f, 0.72f, 0.78f, 1f) : new Vector4(0.70f, 0.72f, 0.78f, 1f), bm.Note);
+            ImGui.PopTextWrapPos();
+        }
+
+        ImGui.Unindent(pad);
+        ImGui.Dummy(new Vector2(0f, 3f));
+        var end = ImGui.GetCursorScreenPos();
+        ImGui.PopID();
+
+        dl.ChannelsSetCurrent(0);
+        var max = new Vector2(start.X + cardW, end.Y);
+        var cardBg = velvet ? VelvetCard : new Vector4(0.12f, 0.13f, 0.15f, 0.90f);
+        var border = velvet ? new Vector4(acc.X, acc.Y, acc.Z, 0.24f) : new Vector4(0.32f, 0.34f, 0.40f, 0.85f);
+        dl.AddRectFilled(start, max, ImGui.GetColorU32(cardBg), 6f);
+        dl.AddRect(start, max, ImGui.GetColorU32(border), 6f);
+        if (bm.Pinned)   // 置顶卡片左侧 3px 主色竖条
+            dl.AddRectFilled(new Vector2(start.X + 1f, start.Y + 5f), new Vector2(start.X + 4f, end.Y - 5f), ImGui.GetColorU32(acc), 1.5f);
+        dl.ChannelsMerge();
+        ImGui.Dummy(new Vector2(0f, 2f));
+        return delete;
+    }
+
+    // 卡片第三行的信息胶囊：只展示该收藏勾选生效的项。
+    private List<string> FavoriteSummary(PhotoBookmark bm)
+    {
+        var pills = new List<string>();
+        if (bm.ApplyWeather)
+            pills.Add("天气: " + (MapSettings?.WeatherName(bm.WeatherId) ?? bm.WeatherId.ToString()));
+        if (bm.ApplyTime)
+            pills.Add(bm.TimeFrozen ? "时间: " + bm.EorzeaHour.ToString("D2") + ":" + bm.EorzeaMinute.ToString("D2") : "时间: 自然流动");
+        if (bm.ApplyPosition && bm.Position is { Length: >= 3 } p)
+            pills.Add("机位: " + p[0].ToString("F0") + ", " + p[1].ToString("F0") + ", " + p[2].ToString("F0"));
+        if (bm.ApplyAtmosphere)
+        {
+            if (bm.BgmId == 1) pills.Add("静音");
+            else if (bm.BgmId > 1) pills.Add("BGM: " + (MapSettings?.BgmName(bm.BgmId) ?? bm.BgmId.ToString()));
+            if (bm.StageLightsOut) pills.Add("熄灯");
+            if (bm.HideVfx) pills.Add("隐藏特效");
+            if (bm.RemoveNpcs) pills.Add("隐藏 NPC");
+            if (bm.HideQuestSigns) pills.Add("隐藏任务标记");
+        }
+        if (bm.ApplyMapEffects)
+        {
+            if (bm.Effects.Count > 0) pills.Add("机关: " + bm.Effects.Count + "项");
+            if (bm.HiddenLayers.Count > 0) pills.Add("隐藏图层: " + bm.HiddenLayers.Count);
+            if (bm.Festivals.Count > 0) pills.Add("节日: " + bm.Festivals.Count);
+        }
+        if (pills.Count == 0) pills.Add("仅场景");
+        return pills;
+    }
+
+    // 圆角胶囊（与文字同一行）。
+    private void DrawBadge(string text, Vector4 color)
+    {
+        var ts = ImGui.CalcTextSize(text);
+        var size = new Vector2(ts.X + 12f, ts.Y + 2f);
+        float yOff = (ImGui.GetFrameHeight() - size.Y) * 0.5f;
+        var pos = ImGui.GetCursorScreenPos() + new Vector2(0f, Math.Max(0f, yOff));
+        var dl = ImGui.GetWindowDrawList();
+        dl.AddRectFilled(pos, pos + size, ImGui.GetColorU32(new Vector4(color.X, color.Y, color.Z, 0.20f)), size.Y * 0.5f);
+        dl.AddText(pos + new Vector2(6f, 1f), ImGui.GetColorU32(Lighten(color, 1.08f)), text);
+        ImGui.Dummy(new Vector2(size.X, ImGui.GetFrameHeight()));
+    }
+
+    // 一行可折行的信息胶囊。
+    private void DrawInfoPills(List<string> pills, float avail)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        var bg = config.UseVelvetRoseTheme ? new Vector4(0.20f, 0.16f, 0.22f, 1f) : new Vector4(0.18f, 0.19f, 0.22f, 1f);
+        var fg = config.UseVelvetRoseTheme ? new Vector4(0.88f, 0.80f, 0.85f, 1f) : new Vector4(0.80f, 0.82f, 0.86f, 1f);
+        float x = 0f; const float gap = 5f;
+        for (int i = 0; i < pills.Count; i++)
+        {
+            var ts = ImGui.CalcTextSize(pills[i]);
+            var size = new Vector2(ts.X + 12f, ts.Y + 4f);
+            if (i > 0) { if (x + gap + size.X > avail) x = 0f; else { ImGui.SameLine(0f, gap); x += gap; } }
+            var pos = ImGui.GetCursorScreenPos();
+            dl.AddRectFilled(pos, pos + size, ImGui.GetColorU32(bg), size.Y * 0.5f);
+            dl.AddText(pos + new Vector2(6f, 2f), ImGui.GetColorU32(fg), pills[i]);
+            ImGui.Dummy(size);
+            x += size.X;
+        }
+    }
+
+    private static string StageTag(string? key)
+    {
+        if (string.IsNullOrEmpty(key)) return "";
+        int hash = key.IndexOf('#');
+        string bg = hash >= 0 ? key[..hash] : key;
+        int slash = bg.LastIndexOf('/');
+        return slash >= 0 && slash < bg.Length - 1 ? bg[(slash + 1)..] : bg;
+    }
+
+    private List<uint> CurrentHiddenLayerIds()
+    {
+        SyncHiddenLayers();
+        return new List<uint>(hiddenLayers.Keys);
+    }
+
+    // 跳到收藏夹并展开新建表单，预填当前场景名（状态条「★ 收藏当前」、出生点面板「★ 存为拍照收藏」共用）。
+    private void OpenFavoriteForm()
+    {
+        showMain = true;
+        focusFavoritesTab = true;
+        focusSessionTab = false;
+        favFormOpen = true;
+        favEditId = null;
+        favFormName = CurrentSceneInfo().Name;
+        favFormNote = "";
+        if (string.IsNullOrWhiteSpace(favFormTag)) favFormTag = PhotoBookmarkCodec.DefaultTag;
+    }
+
+    // ↻：用当前现场覆盖该收藏的场景与状态，保留 Id、别名、标签、备注、置顶和创建时间。
+    // 从地图库加的“仅场景”收藏没有机位，覆盖时顺带打开机位与天气时间。
+    private void UpdateFavoriteFromScene(PhotoBookmark bm)
+    {
+        bool shortcut = bm.Position == null;
+        var req = new PhotoBookmarkCaptureRequest
+        {
+            Name = bm.Name, Tag = bm.Tag, Note = bm.Note,
+            ApplyPosition = bm.ApplyPosition || shortcut,
+            ApplyWeatherTime = bm.ApplyWeather || bm.ApplyTime || shortcut,
+            ApplyAtmosphere = bm.ApplyAtmosphere,
+            ApplyMapEffects = bm.ApplyMapEffects,
+            HiddenLayers = CurrentHiddenLayerIds(),
+        };
+        var fresh = CapturePhotoBookmark?.Invoke(req);
+        if (fresh == null || !PhotoBookmarkCodec.Sanitize(fresh))
+        {
+            SetFavStatus("当前不在任何地图中，无法更新。", true);
+            return;
+        }
+        bm.TerritoryId = fresh.TerritoryId;
+        bm.StageBg = fresh.StageBg;
+        bm.DressingRow = fresh.DressingRow;
+        bm.LayoutKey = fresh.LayoutKey;
+        bm.ZoneDisplayName = fresh.ZoneDisplayName;
+        bm.ApplyPosition = fresh.ApplyPosition;
+        bm.Position = fresh.Position;
+        bm.ApplyWeather = fresh.ApplyWeather;
+        bm.WeatherId = fresh.WeatherId;
+        bm.WeatherDonor = fresh.WeatherDonor;
+        bm.WeatherNative = fresh.WeatherNative;
+        bm.ApplyTime = fresh.ApplyTime;
+        bm.TimeFrozen = fresh.TimeFrozen;
+        bm.EorzeaHour = fresh.EorzeaHour;
+        bm.EorzeaMinute = fresh.EorzeaMinute;
+        bm.ApplyAtmosphere = fresh.ApplyAtmosphere;
+        bm.BgmId = fresh.BgmId;
+        bm.StageLightsOut = fresh.StageLightsOut;
+        bm.HideVfx = fresh.HideVfx;
+        bm.RemoveNpcs = fresh.RemoveNpcs;
+        bm.HideQuestSigns = fresh.HideQuestSigns;
+        bm.ApplyMapEffects = fresh.ApplyMapEffects;
+        bm.Effects = fresh.Effects;
+        bm.Festivals = fresh.Festivals;
+        bm.HiddenLayers = fresh.HiddenLayers;
+        bm.ShownSlotObjects = fresh.ShownSlotObjects;
+        bm.UpdatedAtUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        config.Save();
+        SetFavStatus("已用当前现场更新「" + bm.Name + "」。", false);
+    }
+
+    private void ImportFavoritesFromClipboard()
+    {
+        string raw;
+        try { raw = ImGui.GetClipboardText() ?? ""; }
+        catch (Exception ex) { log.Warning("[HMSync] 读取剪贴板失败: " + ex.Message); raw = ""; }
+        if (!PhotoBookmarkCodec.TryDecodeShareCode(raw, out var items, out var error))
+        {
+            SetFavStatus("导入失败：" + error, true);
+            return;
+        }
+        int added = PhotoBookmarkCodec.MergeImported(config.PhotoBookmarks, items);
+        if (added > 0) config.Save();
+        int skipped = items.Count - added;
+        SetFavStatus(added > 0
+            ? "已导入 " + added + " 个收藏场景" + (skipped > 0 ? "，跳过 " + skipped + " 个重复。" : "。")
+            : "分享码里的 " + items.Count + " 个收藏都已在收藏夹中。", false);
+    }
+
+    private void SetFavStatus(string text, bool error)
+    {
+        favStatus = text;
+        favStatusError = error;
+        favStatusUntil = DateTime.UtcNow.AddSeconds(5);
+    }
+
+    // 地图库快捷收藏：把一张地图或一个过场加进收藏夹（只记场景，不记机位与天气）。
+    private static string MapBookmarkKey(uint tt, string? stageKey) => string.IsNullOrEmpty(stageKey) ? "t:" + tt : "s:" + stageKey;
+
+    private HashSet<string> MapBookmarkKeys()
+    {
+        var keys = new HashSet<string>();
+        foreach (var b in config.PhotoBookmarks)
+            if (b != null) keys.Add(MapBookmarkKey(b.TerritoryId, b.StageBg));
+        return keys;
+    }
+
+    private void DrawMapBookmarkCell(int column, uint tt, string? stageKey, string name, HashSet<string> keys)
+    {
+        ImGui.TableSetColumnIndex(column);
+        string key = MapBookmarkKey(tt, stageKey);
+        bool has = keys.Contains(key);
+        ImGui.AlignTextToFramePadding();
+        ImGui.PushStyleColor(ImGuiCol.Text, has ? Accent() : ChipText());
+        bool clicked = ImGui.SmallButton((has ? "已收藏" : "+收藏") + "##mapfav" + key);
+        ImGui.PopStyleColor();
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(has ? "已在拍照收藏夹中，点击查看" : "加入拍照收藏夹（只记场景，之后可在收藏夹里用 ↻ 记录机位与天气）");
+        if (!clicked) return;
+        if (has)
+        {
+            favSearch = name;
+            favActiveTag = PhotoBookmarkCodec.AllTag;
+            favOnlyPinned = false;
+            focusFavoritesTab = true;
+            return;
+        }
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        int hash = stageKey?.IndexOf('#') ?? -1;
+        var bm = new PhotoBookmark
+        {
+            Name = name,
+            ZoneDisplayName = name,
+            Tag = string.IsNullOrEmpty(stageKey) ? PhotoBookmarkCodec.DefaultTag : "过场舞台",
+            TerritoryId = tt,
+            StageBg = stageKey,
+            DressingRow = hash >= 0 && uint.TryParse(stageKey![(hash + 1)..], out var row) ? row : 0u,
+            ApplyPosition = false,
+            ApplyWeather = false,
+            ApplyTime = false,
+            CreatedAtUnix = now,
+            UpdatedAtUnix = now,
+        };
+        if (!PhotoBookmarkCodec.Sanitize(bm)) return;
+        config.PhotoBookmarks.Insert(0, bm);
+        keys.Add(key);
+        config.Save();
+        SetFavStatus("已从地图库加入「" + bm.Name + "」。", false);
+    }
+
+    /// <summary>拍照收藏载入时由插件调用：把场景图层显隐对齐到收藏，并同步图层列表的勾选状态。</summary>
+    public void ApplySceneLayers(uint zone, List<uint> hiddenLayerIds) =>
+        ApplyPresetLayers(zone, new MapPhasePreset { HiddenLayers = new List<uint>(hiddenLayerIds) });
+
     // Streamlined status header. Line 1 is the headline - relay reachability from the /health probe (online / offline
     // / checking). Line 2 appears only in a session: your role (Host / Peer / Solo) and the packet filter state.
     // Idle shows just the relay line - "not connected / not in session" was redundant. Dots carry state colour; text
@@ -837,12 +1411,11 @@ public class HMSyncUI
             ImGui.TextColored(txt, label);
         }
 
-        // v0.7.402: name + version on their own line at the top of the strip, plain left-aligned.
-        // Right-aligning it fought the window-wide PushTextWrapPos(0f) and clipped to "HM"; a normal
-        // left-aligned line has none of those failure modes and reads fine as a header.
+        // 紧凑两行：第 1 行 名称版本 · 中继；第 2 行 封包过滤 · 会话角色（· 限流提示）。会话角色和当前场景
+        // 另有顶部常驻状态条显示，这里保留完整的连接信息，不丢信息但不再占四行。
+        ImGui.PushTextWrapPos(-1f);   // 横排的几段不要被全局换行边界拆开
         ImGui.TextColored(grey, WindowTitle);
-
-        // Line 1 - relay reachability (+ offline helper). Always shown.
+        ImGui.SameLine(0f, 12f);
         if (lightState == RelayLight.Green) Ind(green, white, "中继：在线");
         else if (lightState == RelayLight.Red)
         {
@@ -851,24 +1424,110 @@ public class HMSyncUI
         }
         else Ind(grey, grey, "中继：检测中…");
 
-
-        // Line 2 - packet filter: lit green when engaged (synthetic), dormant grey until then. Always shown.
         Ind(pf ? green : grey, pf ? white : grey, pf ? "封包过滤：开" : "封包过滤：关");
-
-        // Line 3 - session role: lit green with just the TYPE in a session, dormant grey when idle. Always shown.
+        ImGui.SameLine(0f, 12f);
         if (inSession) Ind(green, white, solo ? "单人" : (relay.IsHost ? "房主" : "成员"));
         else Ind(grey, grey, "无会话");
 
-        // Line 4 - SOFT relay throttle. CONDITIONAL: only while a throttle is live, so the strip's normal height is
-        // unchanged. Uses the same Ind() idiom as the three lines above, so it inherits their left edge and baseline
-        // rather than introducing a differently-aligned control.
+        // SOFT relay throttle. CONDITIONAL: only while a throttle is live, so the strip's normal height is unchanged.
         if (DateTime.UtcNow < throttleUntil)
         {
             var amber = new Vector4(0.95f, 0.72f, 0.25f, 1f);
+            ImGui.SameLine(0f, 12f);
             Ind(amber, amber, "中继限流，部分更新被丢弃");
         }
+        ImGui.PopTextWrapPos();
 
         ImGui.Separator();
+    }
+
+    // 精简顶部常驻状态条（BeginTabBody 在每个 Tab 内容区之前调用，所以跨 Tab 可见）：
+    // 左侧 状态胶囊点（单人=绿 / 房主=主色粉 / 成员=蓝 / 未开会话=灰）+ 角色 · 当前地图或过场舞台名与 ID；
+    // 右侧「★ 收藏当前」（跳到收藏夹并展开新建表单）和会话中才显示的「退出」。
+    private void DrawTabHeaderStrip()
+    {
+        var acc = Accent();
+        bool velvet = config.UseVelvetRoseTheme;
+        bool inSession = relay.IsSessionActive;
+        var grey = velvet ? VelvetTextDim : new Vector4(0.52f, 0.52f, 0.55f, 1f);
+        Vector4 dot; string role;
+        if (!inSession) { dot = grey; role = "未开会话"; }
+        else if (relay.SoloMode) { dot = new Vector4(0.30f, 0.85f, 0.40f, 1f); role = "单人"; }
+        else if (relay.IsHost) { dot = acc; role = "房主"; }
+        else { dot = new Vector4(0.40f, 0.68f, 0.98f, 1f); role = "成员"; }
+
+        var (sceneName, sceneId) = CurrentSceneInfo();
+        string full = role + " · " + sceneName + (sceneId.Length > 0 ? " · " + sceneId : "");
+
+        const string favLabel = "★ 收藏当前";
+        const string exitLabel = "退出";
+        var style = ImGui.GetStyle();
+        const float gap = 4f;
+        float favW = ImGui.CalcTextSize(favLabel).X + style.FramePadding.X * 2f;
+        float exitW = inSession ? ImGui.CalcTextSize(exitLabel).X + style.FramePadding.X * 2f : 0f;
+        float buttonsW = favW + (inSession ? gap + exitW : 0f);
+        float startX = ImGui.GetCursorPosX();
+        float availW = ImGui.GetContentRegionAvail().X;
+        float dotW = ImGui.CalcTextSize("●").X + 4f;
+
+        ImGui.PushTextWrapPos(-1f);
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextColored(dot, "●");
+        ImGui.SameLine(0f, 4f);
+        string shown = FitText(full, availW - buttonsW - dotW - 10f);
+        ImGui.TextColored(inSession ? (velvet ? VelvetText : new Vector4(0.92f, 0.92f, 0.94f, 1f)) : grey, shown);
+        if (shown != full && ImGui.IsItemHovered()) ImGui.SetTooltip(full);
+
+        ImGui.SameLine();
+        ImGui.SetCursorPosX(startX + Math.Max(0f, availW - buttonsW));
+        if (ImGui.Button(favLabel + "##stripfav", new Vector2(favW, 0f))) OpenFavoriteForm();
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("把当前场景存为拍照收藏（跳到「★ 收藏夹」并展开新建表单）");
+        if (inSession)
+        {
+            ImGui.SameLine(0f, gap);
+            ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.40f, 0.15f, 0.22f, 1f));
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.56f, 0.21f, 0.30f, 1f));
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.66f, 0.25f, 0.35f, 1f));
+            ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(1f, 0.88f, 0.91f, 1f));
+            if (ImGui.Button(exitLabel + "##stripexit", new Vector2(exitW, 0f))) RunCommand?.Invoke("leave", null);
+            ImGui.PopStyleColor(4);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("离开会话并返回原点");
+        }
+        ImGui.PopTextWrapPos();
+    }
+
+    // 当前所在场景的显示名与 ID：已加载虚拟地图时优先过场舞台名（ID 用舞台标签），否则真实地图。
+    private (string Name, string Id) CurrentSceneInfo()
+    {
+        string ZoneName(uint id)
+        {
+            var n = MapSettings?.GetZoneName(id);
+            return string.IsNullOrEmpty(n) ? "地图 " + id : n;
+        }
+        uint loaded = CurrentLoadedZone?.Invoke() ?? 0;
+        if (loaded != 0)
+        {
+            var stage = CurrentStageName?.Invoke();
+            if (!string.IsNullOrEmpty(stage)) return (stage, CurrentStageTag?.Invoke() ?? loaded.ToString());
+            return (ZoneName(loaded), loaded.ToString());
+        }
+        uint real = CurrentRealTerritory?.Invoke() ?? 0;
+        return real != 0 ? (ZoneName(real), real.ToString()) : ("未在地图中", "");
+    }
+
+    // 文本超出宽度时截断并补省略号（二分查找最长可容纳前缀）。
+    private static string FitText(string s, float maxW)
+    {
+        if (maxW <= 0f) return "";
+        if (ImGui.CalcTextSize(s).X <= maxW) return s;
+        const string ell = "…";
+        int lo = 0, hi = s.Length;
+        while (lo < hi)
+        {
+            int mid = (lo + hi + 1) / 2;
+            if (ImGui.CalcTextSize(s[..mid] + ell).X <= maxW) lo = mid; else hi = mid - 1;
+        }
+        return lo == 0 ? ell : s[..lo] + ell;
     }
 
     // Single exit control (Stop == Leave). Leaving hands host to the next peer if you're the host; the room closes
@@ -1061,7 +1720,7 @@ public class HMSyncUI
     // and gated on IsWindowHovered so an overlapping window can't light it through.
     private void PopOutHeader(string label, ref bool popped, string tip)
     {
-        var grey = new Vector4(0.52f, 0.52f, 0.55f, 1f);   // matches TextDisabled's weight in this theme
+        var grey = config.UseVelvetRoseTheme ? VelvetTextDim : new Vector4(0.52f, 0.52f, 0.55f, 1f);   // matches TextDisabled's weight in this theme
         var acc  = Accent();
         var pos  = ImGui.GetCursorScreenPos();
         var size = ImGui.CalcTextSize(label);
@@ -1151,9 +1810,10 @@ public class HMSyncUI
     private void PillToggle(string label, string sub, bool on, float width, System.Action? extra = null)
     {
         var acc = Accent();
-        var bg    = on ? Darken(acc, 0.42f) : new Vector4(0.16f, 0.17f, 0.20f, 1f);
-        var bgHov = on ? Darken(acc, 0.52f) : new Vector4(0.22f, 0.24f, 0.28f, 1f);
-        var txt   = on ? Lighten(acc, 1.05f) : new Vector4(0.62f, 0.66f, 0.72f, 1f);
+        bool velvet = config.UseVelvetRoseTheme;
+        var bg    = on ? Darken(acc, 0.42f) : velvet ? VelvetButton : new Vector4(0.16f, 0.17f, 0.20f, 1f);
+        var bgHov = on ? Darken(acc, 0.52f) : velvet ? Blend(VelvetButton, acc, 0.22f) : new Vector4(0.22f, 0.24f, 0.28f, 1f);
+        var txt   = on ? Lighten(acc, 1.05f) : velvet ? VelvetTextDim : new Vector4(0.62f, 0.66f, 0.72f, 1f);
         ImGui.PushStyleColor(ImGuiCol.Button, bg);
         ImGui.PushStyleColor(ImGuiCol.ButtonHovered, bgHov);
         ImGui.PushStyleColor(ImGuiCol.ButtonActive, bgHov);
@@ -1175,8 +1835,114 @@ public class HMSyncUI
     private Vector4 Accent()
     {
         var a = config.AccentColor;
-        return (a != null && a.Length >= 4) ? new Vector4(a[0], a[1], a[2], a[3]) : new Vector4(0.83f, 0.62f, 0.20f, 1f);
+        if (a != null && a.Length >= 4) return new Vector4(a[0], a[1], a[2], a[3]);
+        var d = HMSyncConfig.VelvetRoseAccent;
+        return new Vector4(d[0], d[1], d[2], d[3]);
     }
+
+    // ── 柔雾玫瑰（Velvet Rose）皮肤 ──────────────────────────────────────────────────────────────────────────────
+    // 只作用于推入它的 HMSync 窗口：窗口 Begin 之前 using 一个 ThemeScope，End 之后自动按推入数量弹出，
+    // 任何提前 return 的路径都不会泄漏样式栈。关闭皮肤时只推原版的标题栏强调色，保持旧外观。
+    private static readonly Vector4 VelvetBerry = new(0.082f, 0.067f, 0.090f, 0.96f);     // #151117 暗莓黑
+    private static readonly Vector4 VelvetBerrySolid = new(0.082f, 0.067f, 0.090f, 1f);
+    private static readonly Vector4 VelvetButton = new(0.149f, 0.122f, 0.169f, 1f);
+    private static readonly Vector4 VelvetTabRest = new(0.098f, 0.082f, 0.114f, 1f);
+    private static readonly Vector4 VelvetCard = new(0.129f, 0.106f, 0.145f, 0.92f);      // #211B25 卡片底
+    private static readonly Vector4 VelvetText = new(0.957f, 0.925f, 0.941f, 1f);         // #F4ECF0 柔白
+    private static readonly Vector4 VelvetTextDim = new(0.659f, 0.588f, 0.643f, 1f);      // #A896A4 柔紫灰
+
+    private readonly struct ThemeScope : IDisposable
+    {
+        private readonly int colors;
+        private readonly int vars;
+        public ThemeScope(int colors, int vars) { this.colors = colors; this.vars = vars; }
+        public void Dispose()
+        {
+            if (colors > 0) ImGui.PopStyleColor(colors);
+            if (vars > 0) ImGui.PopStyleVar(vars);
+        }
+    }
+
+    private ThemeScope PushWindowTheme(bool isMainWindow)
+    {
+        var acc = Accent();
+        if (!config.UseVelvetRoseTheme)
+        {
+            ImGui.PushStyleColor(ImGuiCol.TitleBg, Darken(acc, 0.32f));
+            ImGui.PushStyleColor(ImGuiCol.TitleBgActive, Darken(acc, 0.55f));
+            return new ThemeScope(2, 0);
+        }
+
+        int colors = 0, vars = 0;
+        void C(ImGuiCol col, Vector4 v) { ImGui.PushStyleColor(col, v); colors++; }
+        void V(ImGuiStyleVar sv, float f) { ImGui.PushStyleVar(sv, f); vars++; }
+        Vector4 A(float alpha) => new(acc.X, acc.Y, acc.Z, alpha);
+
+        C(ImGuiCol.WindowBg, VelvetBerry);
+        C(ImGuiCol.ChildBg, VelvetBerry);
+        C(ImGuiCol.PopupBg, new Vector4(0.106f, 0.086f, 0.118f, 0.98f));
+        C(ImGuiCol.TitleBg, new Vector4(0.098f, 0.078f, 0.110f, 1f));
+        C(ImGuiCol.TitleBgCollapsed, new Vector4(0.098f, 0.078f, 0.110f, 1f));
+        C(ImGuiCol.TitleBgActive, Blend(VelvetBerrySolid, acc, 0.24f));
+        C(ImGuiCol.Border, A(0.24f));
+        C(ImGuiCol.Separator, A(0.22f));
+        C(ImGuiCol.SeparatorHovered, A(0.50f));
+        C(ImGuiCol.SeparatorActive, acc);
+        C(ImGuiCol.Text, VelvetText);
+        C(ImGuiCol.TextDisabled, VelvetTextDim);
+        C(ImGuiCol.TextSelectedBg, A(0.35f));
+        C(ImGuiCol.FrameBg, new Vector4(0.086f, 0.071f, 0.102f, 1f));
+        C(ImGuiCol.FrameBgHovered, new Vector4(0.145f, 0.118f, 0.165f, 1f));
+        C(ImGuiCol.FrameBgActive, new Vector4(0.180f, 0.135f, 0.200f, 1f));
+        C(ImGuiCol.Button, VelvetButton);
+        C(ImGuiCol.ButtonHovered, Blend(VelvetButton, acc, 0.28f));
+        C(ImGuiCol.ButtonActive, Blend(VelvetButton, acc, 0.42f));
+        C(ImGuiCol.Header, A(0.15f));
+        C(ImGuiCol.HeaderHovered, A(0.28f));
+        C(ImGuiCol.HeaderActive, A(0.38f));
+        C(ImGuiCol.CheckMark, acc);
+        C(ImGuiCol.SliderGrab, acc);
+        C(ImGuiCol.SliderGrabActive, Lighten(acc, 1.12f));
+        C(ImGuiCol.ScrollbarBg, new Vector4(0.055f, 0.045f, 0.065f, 0.65f));
+        C(ImGuiCol.ScrollbarGrab, A(0.32f));
+        C(ImGuiCol.ScrollbarGrabHovered, A(0.58f));
+        C(ImGuiCol.ScrollbarGrabActive, acc);
+        C(ImGuiCol.ResizeGrip, A(0.20f));
+        C(ImGuiCol.ResizeGripHovered, A(0.45f));
+        C(ImGuiCol.ResizeGripActive, A(0.70f));
+        C(ImGuiCol.Tab, VelvetTabRest);
+        C(ImGuiCol.TabHovered, A(0.28f));
+        C(ImGuiCol.TabActive, new Vector4(0.130f, 0.106f, 0.145f, 1f));
+        C(ImGuiCol.TabUnfocused, VelvetTabRest);
+        C(ImGuiCol.TabUnfocusedActive, new Vector4(0.130f, 0.106f, 0.145f, 1f));
+        C(ImGuiCol.TableHeaderBg, new Vector4(0.118f, 0.094f, 0.133f, 1f));
+        C(ImGuiCol.TableBorderStrong, A(0.22f));
+        C(ImGuiCol.TableBorderLight, A(0.12f));
+        C(ImGuiCol.TableRowBgAlt, new Vector4(1f, 0.85f, 0.95f, 0.025f));
+
+        V(ImGuiStyleVar.WindowRounding, 6f);
+        V(ImGuiStyleVar.ChildRounding, 5f);
+        V(ImGuiStyleVar.FrameRounding, 4f);
+        V(ImGuiStyleVar.PopupRounding, 5f);
+        V(ImGuiStyleVar.ScrollbarRounding, 4f);
+        V(ImGuiStyleVar.GrabRounding, 3f);
+        // 主窗口的 Tab 另外压成直角（见 Draw），防止首个 Tab 的圆角在左侧漏出系统分割线。
+        V(ImGuiStyleVar.TabRounding, isMainWindow ? 0f : 4f);
+        return new ThemeScope(colors, vars);
+    }
+
+    // 线性混合（alpha 取 a 的），用于“主色按比例混进底色”的悬停/按下色。
+    private static Vector4 Blend(Vector4 a, Vector4 b, float t) =>
+        new(a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t, a.Z + (b.Z - a.Z) * t, a.W);
+
+    // 中性按钮/胶囊的底色：柔雾玫瑰模式下用暗莓色，原版保持冷灰。
+    private Vector4 ChipRest() => config.UseVelvetRoseTheme ? VelvetButton : new Vector4(0.15f, 0.16f, 0.19f, 1f);
+    private Vector4 ChipHover() => config.UseVelvetRoseTheme ? Blend(VelvetButton, Accent(), 0.22f) : new Vector4(0.24f, 0.25f, 0.29f, 1f);
+    private Vector4 ChipText() => config.UseVelvetRoseTheme ? new Vector4(0.80f, 0.74f, 0.78f, 1f) : new Vector4(0.72f, 0.75f, 0.80f, 1f);
+    private Vector4 SectionRowBg(bool pinned) => config.UseVelvetRoseTheme
+        ? (pinned ? Blend(VelvetBerrySolid, Accent(), 0.20f) : new Vector4(0.118f, 0.094f, 0.133f, 1f))
+        : (pinned ? new Vector4(0.20f, 0.16f, 0.06f, 1f) : new Vector4(0.14f, 0.15f, 0.18f, 1f));
+    private Vector4 DimGlyph() =>config.UseVelvetRoseTheme ? new Vector4(0.42f, 0.36f, 0.41f, 1f) : new Vector4(0.34f, 0.35f, 0.39f, 1f);
     private static Vector4 Lighten(Vector4 c, float f) => new Vector4(Math.Min(c.X * f, 1f), Math.Min(c.Y * f, 1f), Math.Min(c.Z * f, 1f), c.W);
     private static Vector4 Darken(Vector4 c, float f) => new Vector4(c.X * f, c.Y * f, c.Z * f, c.W);
     // Auto-contrast ink: dark on a light accent, light on a dark one (perceptual luminance).
@@ -1211,12 +1977,12 @@ public class HMSyncUI
     private void PushChipColors(bool active, bool available)
     {
         var acc = Accent();
-        Vector4 btn = active ? acc : available ? Darken(acc, 0.42f) : new Vector4(0.18f, 0.19f, 0.22f, 1f);
-        Vector4 hov = active ? Lighten(acc, 1.12f) : available ? Darken(acc, 0.60f) : new Vector4(0.24f, 0.25f, 0.29f, 1f);
+        Vector4 btn = active ? acc : available ? Darken(acc, 0.42f) : ChipRest();
+        Vector4 hov = active ? Lighten(acc, 1.12f) : available ? Darken(acc, 0.60f) : ChipHover();
         ImGui.PushStyleColor(ImGuiCol.Button, btn);
         ImGui.PushStyleColor(ImGuiCol.ButtonHovered, hov);
         ImGui.PushStyleColor(ImGuiCol.ButtonActive, hov);
-        ImGui.PushStyleColor(ImGuiCol.Text, (active || available) ? TextOn(btn) : new Vector4(0.72f, 0.75f, 0.80f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.Text, (active || available) ? TextOn(btn) : ChipText());
     }
 
     // Reflowing equal-width button row: packs as many per row as fit at `minWidth`, each filling its row; wraps the
@@ -1237,13 +2003,27 @@ public class HMSyncUI
 
     // Boxed panel with a section label above it. Content between BeginPanel/EndPanel is enclosed by a drawn border
     // that auto-fits the content height (no BeginChild, so no fixed height needed). Content is inset for margins.
+    // 柔雾玫瑰模式下面板是“卡片”：控件画在前景通道，EndPanel 切回背景通道补画圆角暗莓底和玫瑰细描边，再合并。
+    // ChannelsSplit 不能在同一个 draw list 上嵌套，所以 BeginPanel 绝不能嵌套（panelSplit 兜底防止误用时崩溃）。
     private Vector2 panelStart;
     private float panelWidth;
+    private bool panelSplit;                // 本面板是否做了 ChannelsSplit
+    private ImDrawListPtr panelDrawList;    // ChannelsSplit 所在的 draw list（EndPanel 必须在同一个上合并）
     private const float PanelPad = 8f;
     private void BeginPanel(string label)
     {
-        ImGui.TextDisabled(label);
+        if (config.UseVelvetRoseTheme)
+            ImGui.TextColored(Lighten(Blend(VelvetText, Accent(), 0.55f), 1.05f), label);
+        else
+            ImGui.TextDisabled(label);
         panelStart = ImGui.GetCursorScreenPos();
+        if (config.UseVelvetRoseTheme && !panelSplit)
+        {
+            panelSplit = true;
+            panelDrawList = ImGui.GetWindowDrawList();
+            panelDrawList.ChannelsSplit(2);
+            panelDrawList.ChannelsSetCurrent(1);   // 控件在前景通道
+        }
         panelWidth = ImGui.GetContentRegionAvail().X;
         // Top inner padding. The bottom edge accrues an extra ItemSpacing.Y before EndPanel captures its cursor, so the
         // top must add the same to stay visually equidistant (previously top looked narrower than bottom).
@@ -1255,8 +2035,21 @@ public class HMSyncUI
         ImGui.Unindent(PanelPad);
         ImGui.Dummy(new Vector2(0f, 3f));    // bottom inner padding
         var end = ImGui.GetCursorScreenPos();
-        ImGui.GetWindowDrawList().AddRect(panelStart, new Vector2(panelStart.X + panelWidth, end.Y),
-            ImGui.GetColorU32(new Vector4(0.32f, 0.34f, 0.40f, 0.85f)), 6f);
+        var max = new Vector2(panelStart.X + panelWidth, end.Y);
+        if (panelSplit)
+        {
+            var acc = Accent();
+            panelDrawList.ChannelsSetCurrent(0);   // 背景通道：卡片底 + 描边，落在控件下面
+            panelDrawList.AddRectFilled(panelStart, max, ImGui.GetColorU32(VelvetCard), 6f);
+            panelDrawList.AddRect(panelStart, max, ImGui.GetColorU32(new Vector4(acc.X, acc.Y, acc.Z, 0.24f)), 6f);
+            panelDrawList.ChannelsMerge();
+            panelSplit = false;
+        }
+        else
+        {
+            ImGui.GetWindowDrawList().AddRect(panelStart, max,
+                ImGui.GetColorU32(new Vector4(0.32f, 0.34f, 0.40f, 0.85f)), 6f);
+        }
         ImGui.Spacing();
     }
 
@@ -1347,9 +2140,9 @@ public class HMSyncUI
                     if (x + gap + cw > avail) x = 0f;                 // wrap to a new line
                     else { ImGui.SameLine(0f, gap); x += gap; }
                 }
-                ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.18f, 0.19f, 0.22f, 1f));
-                ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.24f, 0.25f, 0.29f, 1f));
-                ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.24f, 0.25f, 0.29f, 1f));
+                ImGui.PushStyleColor(ImGuiCol.Button, ChipRest());
+                ImGui.PushStyleColor(ImGuiCol.ButtonHovered, ChipHover());
+                ImGui.PushStyleColor(ImGuiCol.ButtonActive, ChipHover());
                 if (ImGui.Button(label + "##recent" + chipN))
                 {
                     if (csIndex >= 0) OnLoadCutscene?.Invoke(csIndex);
@@ -1384,8 +2177,9 @@ public class HMSyncUI
 
     // b226: apply an EXTRA-PRESET tap (the A-Z cram grid). Promoted from the old inline closure so the pop-out preset
     // window can drive the SAME route. asterisked/`hasKf` = a day-night graft (SetWeatherOrGraft); else a static cram
-    // (SetWeatherUnified). LIVE persists to config + broadcasts via RunCommand("mapweather", …); LOCAL runs the same
-    // MapSettings route on this client only and records the pick for chip accenting (no persist, no broadcast).
+    // (SetWeatherUnified). LIVE hands the pick to the main thread via RunCommand("mapweather", "<w> 0 graft|preset"),
+    // where DoMapWeather applies it once, persists it and broadcasts it (no second write from the UI thread); LOCAL runs
+    // the same MapSettings route on this client only and records the pick for chip accenting (no persist, no broadcast).
     private void ApplyWeatherPresetImpl(bool local, byte wid, bool hasKf)
     {
         if (MapSettings == null) return;
@@ -1396,15 +2190,12 @@ public class HMSyncUI
             else MapSettings.SetWeatherUnified(wid);
             return;
         }
-        config.MapWeatherId = wid; config.MapWeatherDonor = 0; config.Save();
-        if (hasKf) MapSettings.SetWeatherOrGraft(wid);   // b183: engage the embedded day-night graft (donor 0 = first available)
-        else MapSettings.SetWeatherUnified(wid);
-        RunCommand?.Invoke("mapweather", wid.ToString());
+        RunCommand?.Invoke("mapweather", wid + " 0 " + (hasKf ? "graft" : "preset"));   // b183: graft = embedded day-night set (donor 0 = first available)
     }
 
     // b226: apply a CITY-VARIANT tap (weather × donor day-night graft). Promoted from the old inline closure so the
-    // pop-out preset window can drive the SAME route. LIVE persists (weather, donor) + broadcasts "mapweather <w> <d>";
-    // LOCAL runs the graft on this client only and records the pick for chip accenting.
+    // pop-out preset window can drive the SAME route. LIVE hands "mapweather <w> <d> graft" to DoMapWeather (single
+    // apply + persist + broadcast); LOCAL runs the graft on this client only and records the pick for chip accenting.
     private void ApplyCityGraftImpl(bool local, byte wid, uint donor)
     {
         if (MapSettings == null) return;
@@ -1414,20 +2205,93 @@ public class HMSyncUI
             MapSettings.SetWeatherOrGraft(wid, donor);
             return;
         }
-        config.MapWeatherId = wid; config.MapWeatherDonor = donor; config.Save();
-        MapSettings.SetWeatherOrGraft(wid, donor);
-        RunCommand?.Invoke("mapweather", wid + " " + donor);
+        RunCommand?.Invoke("mapweather", wid + " " + donor + " graft");
+    }
+
+    // 本图原生天气（下拉框、恢复本图默认）：
+    //   • strictNative=true（无天气 0 / env-bank 推广项）：强制走 SetWeatherNativeOnly，绝不回落到 cram/graft；
+    //   • strictNative=false（WeatherRate 合法列表 / 本图默认）：在当前天气库内同样走 SetWeatherNativeOnly（不被昼夜表劫持），
+    //     若某张图 WeatherRate 含不在当前天气库的条目，则走静态预设兜底，避免点击无反应。
+    private void ApplyNativeWeatherPick(bool local, byte wid, bool strictNative = true)
+    {
+        if (MapSettings == null) return;
+        if (local)
+        {
+            localPickWeather = wid; localPickDonor = 0;
+            if (strictNative || wid == 0 || MapSettings.IsWeatherInLoadedBank(wid))
+                MapSettings.SetWeatherNativeOnly(wid);
+            else
+                MapSettings.SetWeatherUnified(wid);
+            return;
+        }
+        RunCommand?.Invoke("mapweather", wid + " 0 " + (strictNative ? "native" : "preset"));
+    }
+
+    // 本图天气下拉框：无天气、本图默认、WeatherRate 合法天气，以及本图天气库里的额外状态。主界面 DrawTimeAndWeather
+    // 与独立「天气预设」窗口共用。调用前需已对当前地图执行 RefreshWeatherCacheFor。
+    private void DrawNativeWeatherCombo(bool local, float width)
+    {
+        if (MapSettings == null) return;
+        // b295: one truth for every control. GetDisplayWeather = the pick HMS is applying (an extra preset or graft while it
+        // runs), else the engine's weather; the DTR readout uses the same. Before b295 the dropdown showed the engine byte,
+        // which a preset never moves, so it read "Blizzards" under an Annealing Winds sky.
+        byte curW = MapSettings.GetDisplayWeather();
+        bool curIsMapWeather = curW == 0 || curW == mapDefaultWeather || MapSettings.IsWeatherInLoadedBank(curW)
+            || (mapWeatherChoices != null && mapWeatherChoices.Exists(c => c.Item1 == curW));
+        string curWName = curW == 0 ? "无天气"
+            : curW == mapDefaultWeather ? MapSettings.WeatherName(curW) + "（本图默认）"
+            : MapSettings.WeatherName(curW) + (curIsMapWeather ? "" : "（额外预设）");
+        ImGui.SetNextItemWidth(width);
+        // v0.7.474: HeightLarge. The default combo popup is ~8 rows; 958 has 9 legal weathers once CutScene is
+        // promoted, so the promoted entry - appended last by design - fell below the scroll fold and read as
+        // "the promotion didn't work". Promotions will always land last, so this must not clip.
+        if (!ImGui.BeginCombo("##mapweather", curWName, ImGuiComboFlags.HeightLarge)) return;
+
+        if (ImGui.Selectable("无天气", curW == 0)) ApplyNativeWeatherPick(local, 0, strictNative: true);
+        if (mapDefaultWeather != 0 && ImGui.Selectable(MapSettings.WeatherName(mapDefaultWeather) + "（本图默认）", curW == mapDefaultWeather))
+            ApplyNativeWeatherPick(local, mapDefaultWeather, strictNative: false);
+        ImGui.Separator();
+
+        if (mapWeatherChoices != null)
+            foreach (var (wid, wname) in mapWeatherChoices)
+            {
+                if (wid == 0 || wid == mapDefaultWeather) continue;
+                if (ImGui.Selectable(wname + "##w" + wid, wid == curW)) ApplyNativeWeatherPick(local, wid, strictNative: false);
+            }
+
+        // v0.7.475 (2026-08-17): promote the LOADED ZONE'S NATIVE ENV-BANK states into the picker. WeatherRate
+        // lists only the weathers the game RANDOMLY rolls; a zone's env bank (EnvScene.WeatherIds[32], read live)
+        // carries MORE — trial/story "phase" weathers that render NATIVELY (in-bank → ApplyWeather is safe, no
+        // resource-loader fault) yet never appear in the rate table. Medias Res carries ~10 such states but
+        // WeatherRate shows only Fair Skies. These are NOT guessable exotics (that's the "extra presets" grid for
+        // FOREIGN weathers needing a cram) — they're native to THIS map, so they belong in the ordinary dropdown,
+        // shown for everyone. Deduped against everything already listed above; live-read so it tracks the loaded
+        // zone regardless of the sheet-derived mapWeatherChoices. Native-ONLY pick: these must never fall through to
+        // the cram path (that caused the dark-map bug — see MapSettings.SetWeatherNativeOnly).
+        var wShown = new System.Collections.Generic.HashSet<byte> { 0 };
+        if (mapDefaultWeather != 0) wShown.Add(mapDefaultWeather);
+        if (mapWeatherChoices != null) foreach (var (wid, _) in mapWeatherChoices) wShown.Add(wid);
+        bool bankHdr = false;
+        foreach (var bid in MapSettings.GetLoadedBankWeatherIds())
+        {
+            if (!wShown.Add(bid)) continue;   // already offered above
+            if (!bankHdr) { ImGui.Separator(); ImGui.TextDisabled("本图天气"); bankHdr = true; }
+            // Name (id): env-bank phases reuse generic names ("Fair Skies" ×N) — the id disambiguates distinct states.
+            if (ImGui.Selectable(MapSettings.WeatherName(bid) + " (" + bid + ")##wb" + bid, bid == curW)) ApplyNativeWeatherPick(local, bid);
+        }
+        ImGui.EndCombo();
     }
 
     // b226: the shared "Extra presets" body - the ~70-chip crammable-weather A-Z grid plus the city-variant day-night
     // donor sub-block. Extracted from DrawTimeAndWeather so BOTH the inline collapsible AND the torn-off window
     // (DrawWeatherPresetsWindow) render the identical grid and drive the same apply path (ApplyWeatherPresetImpl /
     // ApplyCityGraftImpl). `local` selects the local-cinematic apply route; pickW/pickD drive the chip accents.
-    private void DrawWeatherPresetBody(uint tt, uint loadedZone, bool local, byte pickW, uint pickD)
+    private void DrawWeatherPresetBody(uint tt, bool local, byte pickW, uint pickD)
     {
         if (MapSettings == null) return;
         // Rebuild the full flagged list if it's null (invalidated by a zone change) so the grid persists across hops.
-        if (mapAllWeather == null) mapAllWeather = MapSettings.GetZoneWeathers(loadedZone, true);
+        // 按 tt 取（live = 已加载虚拟地图，local = 当前真实地图）；本地模式下 loadedZone 为 0，取到的合法标记会全错。
+        if (mapAllWeather == null) mapAllWeather = MapSettings.GetZoneWeathers(tt, true);
         if (mapAllWeather != null)
         {
             var extras = new System.Collections.Generic.List<(byte wid, string name)>();
@@ -1634,18 +2498,16 @@ public class HMSyncUI
         if (!weatherPresetsPoppedOut || MapSettings == null) return;
         uint loadedZone = CurrentLoadedZone?.Invoke() ?? 0;
         bool live = (CanLoad?.Invoke() ?? false) && loadedZone != 0;
-        bool local = !live && !relay.IsSessionActive && (CurrentRealTerritory?.Invoke() ?? 0) != 0;   // b241: local-cinematic music/weather no longer requires Debug mode
+        // b241: local-cinematic no longer requires Debug mode. 开了会话/房间但还没加载虚拟地图的主持人也走本地模式，调当前真实地图。
+        bool local = !live && (!relay.IsSessionActive || relay.HasMapAuthority) && (CurrentRealTerritory?.Invoke() ?? 0) != 0;
         uint tt = live ? loadedZone : (CurrentRealTerritory?.Invoke() ?? 0);
 
-        // Accent the title bar so the tear-off follows the accent config, like the other tear-offs.
-        var acc = Accent();
-        ImGui.PushStyleColor(ImGuiCol.TitleBg, Darken(acc, 0.32f));
-        ImGui.PushStyleColor(ImGuiCol.TitleBgActive, Darken(acc, 0.55f));
+        // 窗口皮肤：柔雾玫瑰色板或原版标题栏强调色，using 在 End() 之后配对弹出。
+        using var theme = PushWindowTheme(false);
         ImGui.SetNextWindowSize(new Vector2(360, 460), ImGuiCond.FirstUseEver);
         if (!ImGui.Begin("天气预设##hmswxpresets", ref weatherPresetsPoppedOut))
         {
             ImGui.End();
-            ImGui.PopStyleColor(2);
             return;
         }
         if (!live && !local)
@@ -1656,13 +2518,25 @@ public class HMSyncUI
             // b258: time controls at the top of the pop-out (above the A-Z presets), so the DTR-launched window can set
             // time-of-day too (HMS changes live-map time like Weatherman) without opening the main HMS window.
             DrawTimeControls(local);
+            // 本图原生天气 + 恢复本图默认：在小窗口里也能直接切回本图天气，不必回主界面。
+            const string restoreLabel = "恢复本图默认";
+            float restoreW = ImGui.CalcTextSize(restoreLabel).X + ImGui.GetStyle().FramePadding.X * 2f;
+            float gap = ImGui.GetStyle().ItemSpacing.X;
+            DrawNativeWeatherCombo(local, Math.Max(80f, ImGui.GetContentRegionAvail().X - restoreW - gap));
+            ImGui.SameLine(0f, gap);
+            if (mapDefaultWeather == 0) ImGui.BeginDisabled();
+            if (ImGui.Button(restoreLabel + "##wxrestoredefault")) ApplyNativeWeatherPick(local, mapDefaultWeather, strictNative: false);
+            if (mapDefaultWeather == 0) ImGui.EndDisabled();
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                ImGui.SetTooltip(mapDefaultWeather != 0
+                    ? "切回本图默认天气：" + MapSettings.WeatherName(mapDefaultWeather) + "（原生写入，停止外来预设）。"
+                    : "本图没有默认天气。");
             ImGui.Separator();
             byte pickW = local ? localPickWeather : config.MapWeatherId;
             uint pickD = local ? localPickDonor : config.MapWeatherDonor;
-            DrawWeatherPresetBody(tt, loadedZone, local, pickW, pickD);
+            DrawWeatherPresetBody(tt, local, pickW, pickD);
         }
         ImGui.End();
-        ImGui.PopStyleColor(2);
     }
 
     // Time & weather for the CURRENTLY LOADED map (the "load it, adjust, save" model - no territory selector). Time as
@@ -1679,7 +2553,8 @@ public class HMSyncUI
         // map setting and nothing is broadcast (there are no peers); the NPC-hide and spawn/teleport controls stay
         // loaded-map / session features and are omitted below. `local` selects that path; `tt` is the zone the
         // controls act on either way (the loaded synthetic zone when live, the real current zone when local).
-        bool local = !live && !relay.IsSessionActive && (CurrentRealTerritory?.Invoke() ?? 0) != 0;   // b241: local-cinematic music/weather no longer requires Debug mode
+        // b241: local-cinematic no longer requires Debug mode. 开了会话/房间但还没加载虚拟地图的主持人也走本地模式，调当前真实地图。
+        bool local = !live && (!relay.IsSessionActive || relay.HasMapAuthority) && (CurrentRealTerritory?.Invoke() ?? 0) != 0;
         if (!live && !local) { ImGui.TextDisabled("加载地图后才能调整时间和天气。"); return; }
         uint tt = live ? loadedZone : (CurrentRealTerritory?.Invoke() ?? 0);
 
@@ -1687,30 +2562,10 @@ public class HMSyncUI
         // load event itself in DoLoad, so a stale weather can't bleed across a map change - no sanitise needed here.)
         RefreshWeatherCacheFor(tt);   // b226: shared with the pop-out preset window so both invalidate the caches identically
 
-        // Weather apply helpers - the ONE difference between live and local. LIVE writes the pick to config + Save +
-        // broadcasts via RunCommand("mapweather", …) (host-authoritative, synced, applied by DoMapWeather). LOCAL runs
-        // the SAME crash-safe MapSettings route directly, records the pick for grid accenting only, and neither
-        // persists nor broadcasts (there are no peers). The combos/grids below call these, so their layout is single-sourced.
-        byte pickW = local ? localPickWeather : config.MapWeatherId;   // "active pick" for chip accents
-        uint pickD = local ? localPickDonor : config.MapWeatherDonor;
-        void ApplyWeatherStatic(byte wid)   // plain static pick (donor 0): SetWeatherOrGraft(wid,0) stops any graft too
-        {
-            if (local) { localPickWeather = wid; localPickDonor = 0; MapSettings.SetWeatherOrGraft(wid, 0); return; }
-            config.MapWeatherId = wid; config.MapWeatherDonor = 0; config.Save();
-            MapSettings.SetWeatherOrGraft(wid, 0);
-            RunCommand?.Invoke("mapweather", wid.ToString());
-        }
-        void ApplyWeatherNative(byte wid)   // promoted native-bank state: must NOT fall through the cram path (dark-map bug)
-        {
-            if (local) { localPickWeather = wid; localPickDonor = 0; MapSettings.StopKfGraft(); MapSettings.SetWeatherNativeOnly(wid); return; }
-            config.MapWeatherId = wid; config.MapWeatherDonor = 0; config.Save();
-            MapSettings.StopKfGraft();
-            MapSettings.SetWeatherNativeOnly(wid);
-            RunCommand?.Invoke("mapweather", wid.ToString());
-        }
-        // b226: the extra-preset + city-graft apply logic moved to ApplyWeatherPresetImpl / ApplyCityGraftImpl (private
-        // methods) so the pop-out preset window (DrawWeatherPresetsWindow) can drive the SAME apply path as the inline
-        // grid. ApplyWeatherStatic / ApplyWeatherNative stay local closures (only the native combo above uses them).
+        // Weather apply paths - the ONE difference between live and local. LIVE hands the pick to DoMapWeather on the main
+        // thread via RunCommand("mapweather", …) (single apply + config + broadcast, host-authoritative). LOCAL runs the
+        // SAME MapSettings route directly, records the pick for grid accenting only, and neither persists nor broadcasts.
+        // Native combo: ApplyNativeWeatherPick; extra presets / city grafts: ApplyWeatherPresetImpl / ApplyCityGraftImpl.
 
         // Zone header - the map these controls act on. "Zone: <name> (ID)".
         {
@@ -1730,67 +2585,18 @@ public class HMSyncUI
         // always matches the sky - even the map's natural weather on load, which the host never explicitly picked.
         // Picking applies LIVE (ApplyWeather writes EnvManager directly). "None - Atmospheric" (0) is a synthetic forced
         // blank the host can choose; it only reads as the selected row when the live weather is actually 0.
-        // b295: one truth for every control. GetDisplayWeather = the pick HMS is applying (an extra preset or graft while it
-        // runs), else the engine's weather; the DTR readout uses the same. Before b295 the dropdown showed the engine byte,
-        // which a preset never moves, so it read "Blizzards" under an Annealing Winds sky.
-        byte curW = MapSettings.GetDisplayWeather();
-        bool curIsMapWeather = curW == 0 || curW == mapDefaultWeather || MapSettings.IsWeatherInLoadedBank(curW)
-            || (mapWeatherChoices != null && mapWeatherChoices.Exists(c => c.Item1 == curW));
-        string curWName = curW == 0 ? "无天气"
-            : curW == mapDefaultWeather ? MapSettings.WeatherName(curW) + " (native)"
-            : MapSettings.WeatherName(curW) + (curIsMapWeather ? "" : " (extra)");
         ImGui.TextDisabled("天气");
-        ImGui.SetNextItemWidth(-PanelPad);
-        // v0.7.474: HeightLarge. The default combo popup is ~8 rows; 958 has 9 legal weathers once CutScene is
-        // promoted, so the promoted entry - appended last by design - fell below the scroll fold and read as
-        // "the promotion didn't work". Promotions will always land last, so this must not clip.
-        if (ImGui.BeginCombo("##mapweather", curWName, ImGuiComboFlags.HeightLarge))
-        {
-            void Pick(byte wid) => ApplyWeatherStatic(wid);   // live: config+broadcast · local: direct EnvManager write (see ApplyWeatherStatic)
-
-            if (ImGui.Selectable("无天气", curW == 0)) Pick(0);
-            if (mapDefaultWeather != 0 && ImGui.Selectable(MapSettings.WeatherName(mapDefaultWeather) + "（本图默认）", curW == mapDefaultWeather))
-                Pick(mapDefaultWeather);
-            ImGui.Separator();
-
-            if (mapWeatherChoices != null)
-                foreach (var (wid, wname) in mapWeatherChoices)
-                {
-                    if (wid == 0 || wid == mapDefaultWeather) continue;
-                    if (ImGui.Selectable(wname + "##w" + wid, wid == curW)) Pick(wid);
-                }
-
-            // v0.7.475 (2026-08-17): promote the LOADED ZONE'S NATIVE ENV-BANK states into the picker. WeatherRate
-            // lists only the weathers the game RANDOMLY rolls; a zone's env bank (EnvScene.WeatherIds[32], read live)
-            // carries MORE — trial/story "phase" weathers that render NATIVELY (in-bank → ApplyWeather is safe, no
-            // resource-loader fault) yet never appear in the rate table. Medias Res carries ~10 such states but
-            // WeatherRate shows only Fair Skies. These are NOT guessable exotics (that's the "extra presets" grid for
-            // FOREIGN weathers needing a cram) — they're native to THIS map, so they belong in the ordinary dropdown,
-            // shown for everyone. Deduped against everything already listed above; live-read so it tracks the loaded
-            // zone regardless of the sheet-derived mapWeatherChoices.
-            var wShown = new System.Collections.Generic.HashSet<byte> { 0 };
-            if (mapDefaultWeather != 0) wShown.Add(mapDefaultWeather);
-            if (mapWeatherChoices != null) foreach (var (wid, _) in mapWeatherChoices) wShown.Add(wid);
-            // Native-ONLY pick for promoted states: these render natively and must never fall through to the cram path.
-            // (Routing them through Pick/SetWeatherUnified caused the dark-map bug — see MapSettings.SetWeatherNativeOnly.)
-            void PickNative(byte wid) => ApplyWeatherNative(wid);   // promoted native-bank state (see ApplyWeatherNative)
-            bool bankHdr = false;
-            foreach (var bid in MapSettings.GetLoadedBankWeatherIds())
-            {
-                if (!wShown.Add(bid)) continue;   // already offered above
-                if (!bankHdr) { ImGui.Separator(); ImGui.TextDisabled("本图天气"); bankHdr = true; }
-                // Name (id): env-bank phases reuse generic names ("Fair Skies" ×N) — the id disambiguates distinct states.
-                if (ImGui.Selectable(MapSettings.WeatherName(bid) + " (" + bid + ")##wb" + bid, bid == curW)) PickNative(bid);
-            }
-            ImGui.EndCombo();
-        }
+        DrawNativeWeatherCombo(local, -PanelPad);   // 与「天气预设」小窗口共用
         // b259: "Extra presets" (the ~70-chip cram grid + city-variant sub-block) ALWAYS opens in its own window - never an
         // inline expander. An expanded in-panel grid buried Music / Map control / Spawn point under a long scroll, so the
         // old docked collapsible + Dock/Pop-out toggle (and the showAllWeather gate) is gone: one button opens/focuses the
         // tear-off, and the grid lives ONLY in DrawWeatherPresetsWindow now. b168: no longer DEBUG-gated (cram proven).
         ImGui.Spacing();
         if (weatherPresetsPoppedOut)
-            ImGui.TextDisabled("更多预设已在独立窗口中打开。");
+        {
+            if (ImGui.Button("关闭天气预设窗口##closepresets"))
+                weatherPresetsPoppedOut = false;
+        }
         else
         {
             if (ImGui.Button("更多预设##openpresets"))
@@ -2025,13 +2831,11 @@ public class HMSyncUI
         uint zoneDefault = tt != 0 ? MapSettings.GetDefaultBgm(tt) : 0;
 
         var acc = Accent();
-        ImGui.PushStyleColor(ImGuiCol.TitleBg, Darken(acc, 0.32f));
-        ImGui.PushStyleColor(ImGuiCol.TitleBgActive, Darken(acc, 0.55f));
+        using var theme = PushWindowTheme(false);
         ImGui.SetNextWindowSize(new Vector2(420, 520), ImGuiCond.FirstUseEver);
         if (!ImGui.Begin("浏览音乐##hmsbgmpicker", ref bgmPickerOpen))
         {
             ImGui.End();
-            ImGui.PopStyleColor(2);
             return;
         }
 
@@ -2050,10 +2854,10 @@ public class HMSyncUI
                 float w = ImGui.CalcTextSize(CatLabel(lbl)).X + ImGui.GetStyle().FramePadding.X * 2f + 4f;
                 if (i > 0) { if (x + gap + w > avail0) x = 0f; else { ImGui.SameLine(0f, gap); x += gap; } }
                 bool on = bgmPickerCat == lbl;
-                ImGui.PushStyleColor(ImGuiCol.Button, on ? Darken(acc, 0.5f) : new Vector4(0.15f, 0.16f, 0.19f, 1f));
-                ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.24f, 0.25f, 0.29f, 1f));
-                ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.24f, 0.25f, 0.29f, 1f));
-                ImGui.PushStyleColor(ImGuiCol.Text, on ? Lighten(acc, 1.05f) : new Vector4(0.72f, 0.75f, 0.80f, 1f));
+                ImGui.PushStyleColor(ImGuiCol.Button, on ? Darken(acc, 0.5f) : ChipRest());
+                ImGui.PushStyleColor(ImGuiCol.ButtonHovered, ChipHover());
+                ImGui.PushStyleColor(ImGuiCol.ButtonActive, ChipHover());
+                ImGui.PushStyleColor(ImGuiCol.Text, on ? Lighten(acc, 1.05f) : ChipText());
                 if (ImGui.Button(CatLabel(lbl) + "##bgmchip" + i, new Vector2(w, 0f))) bgmPickerCat = lbl;
                 ImGui.PopStyleColor(4);
                 x += w;
@@ -2095,7 +2899,6 @@ public class HMSyncUI
         }
         ImGui.EndChild();
         ImGui.End();
-        ImGui.PopStyleColor(2);
     }
 
     // b238: one selectable track row in the pop-out picker. Same routing as the inline Music row: local preview via
@@ -2568,6 +3371,9 @@ public class HMSyncUI
             RevertSpawnFor?.Invoke(loadedZone);
         if (!hasSpawn) ImGui.EndDisabled();
         if (hasSpawn && ImGui.IsItemHovered()) ImGui.SetTooltip("重置出生点");
+        ImGui.SameLine(0f, 8f);
+        if (ImGui.Button("★ 存为拍照收藏##spawnfav")) OpenFavoriteForm();
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("把当前机位、天气、时间等存进「★ 收藏夹」，以后一键回到这里。");
 
 ImGui.Spacing();
 
@@ -2925,8 +3731,17 @@ ImGui.Spacing();
         // fixed; hover and text-on-accent are derived, so any accent you pick stays legible.
         BeginPanel("外观");
         {
+            bool velvetOn = config.UseVelvetRoseTheme;
+            if (ImGui.Checkbox("启用「柔雾玫瑰」黑粉皮肤", ref velvetOn))
+            {
+                config.UseVelvetRoseTheme = velvetOn;
+                config.Save();
+            }
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("暗莓黑底 + 柔雾玫瑰粉强调，作用于主窗口和全部独立小窗口；关闭后恢复 Dalamud 原版配色。");
+            ImGui.Spacing();
+
             ImGui.TextDisabled("强调色");
-            var acc = config.AccentColor ?? new[] { 0.83f, 0.62f, 0.20f, 1f };
+            var acc = config.AccentColor is { Length: >= 4 } a0 ? a0 : HMSyncConfig.VelvetRoseAccent;
             var accV = new Vector4(acc[0], acc[1], acc[2], 1f);
 
             void PresetAccent(Vector4 c)
@@ -2941,9 +3756,10 @@ ImGui.Spacing();
                         ImGui.GetColorU32(new Vector4(0.95f, 0.95f, 0.98f, 1f)), 4f);
                 ImGui.SameLine(0f, 8f);
             }
-            PresetAccent(new Vector4(0.83f, 0.62f, 0.20f, 1f));   // gold (default)
-            PresetAccent(new Vector4(0.86f, 0.52f, 0.30f, 1f));   // amber-orange
-            PresetAccent(new Vector4(0.82f, 0.42f, 0.52f, 1f));   // rose
+            var rose = HMSyncConfig.VelvetRoseAccent;
+            var gold = HMSyncConfig.ClassicGoldAccent;
+            PresetAccent(new Vector4(rose[0], rose[1], rose[2], 1f));   // 柔雾玫瑰粉 #F080A8（默认）
+            PresetAccent(new Vector4(gold[0], gold[1], gold[2], 1f));   // 原版金
             PresetAccent(new Vector4(0.55f, 0.48f, 0.85f, 1f));   // violet
             PresetAccent(new Vector4(0.32f, 0.60f, 0.86f, 1f));   // azure
             PresetAccent(new Vector4(0.30f, 0.72f, 0.58f, 1f));   // emerald
@@ -2960,6 +3776,22 @@ ImGui.Spacing();
                 ImGui.EndPopup();
             }
             ImGui.SameLine(); ImGui.AlignTextToFramePadding(); ImGui.TextDisabled("自定义");
+        }
+        EndPanel();
+
+        // ── 拍照收藏夹 ── 打开方式与一键载入的行为。
+        BeginPanel("收藏夹");
+        {
+            bool favDefault = config.DefaultToFavoritesTab;
+            if (ImGui.Checkbox("打开主窗口默认进入「★ 收藏夹」", ref favDefault))
+            { config.DefaultToFavoritesTab = favDefault; config.Save(); }
+            bool favSolo = config.FavoriteAutoStartSolo;
+            if (ImGui.Checkbox("加载收藏时自动开启单人会话", ref favSolo))
+            { config.FavoriteAutoStartSolo = favSolo; config.Save(); }
+            bool favApply = config.FavoriteAutoApplySceneState;
+            if (ImGui.Checkbox("加载收藏后自动还原机位、天气、时间与机关", ref favApply))
+            { config.FavoriteAutoApplySceneState = favApply; config.Save(); }
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("关闭后加载收藏只切换场景，不改机位、天气、时间、氛围与机关。");
         }
         EndPanel();
 
@@ -3836,10 +4668,10 @@ ImGui.Spacing();
                 float w = ImGui.CalcTextSize(CatLabel(lbl)).X + ImGui.GetStyle().FramePadding.X * 2f + 4f;
                 if (i > 0) { if (x + gap + w > avail0) x = 0f; else { ImGui.SameLine(0f, gap); x += gap; } }
                 bool on = activeCat == lbl;
-                ImGui.PushStyleColor(ImGuiCol.Button, on ? Darken(acc, 0.5f) : new Vector4(0.15f, 0.16f, 0.19f, 1f));
-                ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.24f, 0.25f, 0.29f, 1f));
-                ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.24f, 0.25f, 0.29f, 1f));
-                ImGui.PushStyleColor(ImGuiCol.Text, on ? Lighten(acc, 1.05f) : new Vector4(0.72f, 0.75f, 0.80f, 1f));
+                ImGui.PushStyleColor(ImGuiCol.Button, on ? Darken(acc, 0.5f) : ChipRest());
+                ImGui.PushStyleColor(ImGuiCol.ButtonHovered, ChipHover());
+                ImGui.PushStyleColor(ImGuiCol.ButtonActive, ChipHover());
+                ImGui.PushStyleColor(ImGuiCol.Text, on ? Lighten(acc, 1.05f) : ChipText());
                 if (ImGui.Button(CatLabel(lbl) + "##cat" + i, new Vector2(w, 0f))) activeCat = lbl;
                 ImGui.PopStyleColor(4);
                 x += w;
@@ -3867,6 +4699,8 @@ ImGui.Spacing();
         var list = shownE.ToList();
 
         var fav = config.FavouriteZones;
+        var bmKeys = MapBookmarkKeys();   // 拍照收藏夹里已有的场景（「+收藏」列显示“已收藏”）
+        float bmColW = ImGui.CalcTextSize("已收藏").X + ImGui.GetStyle().FramePadding.X * 2f + 4f;
         var acc2 = Accent();
         var gk = GroupKindFor(activeCat);
 
@@ -3876,7 +4710,7 @@ ImGui.Spacing();
 
         var flags = ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY | ImGuiTableFlags.Resizable
                     | ImGuiTableFlags.Sortable | ImGuiTableFlags.PadOuterX;
-        if (ImGui.BeginTable("##zonetbl", 4, flags, new Vector2(0f, tableHeight)))
+        if (ImGui.BeginTable("##zonetbl", 5, flags, new Vector2(0f, tableHeight)))
         {
             SuspendWrap();   // v0.7.432
             ImGui.TableSetupScrollFreeze(0, 1);
@@ -3884,6 +4718,7 @@ ImGui.Spacing();
             ImGui.TableSetupColumn("ID", ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.DefaultSort, 52f);
             ImGui.TableSetupColumn("地区 / 地图名", ImGuiTableColumnFlags.WidthStretch, 3f);
             ImGui.TableSetupColumn("信息", ImGuiTableColumnFlags.WidthFixed, 132f);
+            ImGui.TableSetupColumn("收藏##bmcol", ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoSort | ImGuiTableColumnFlags.NoResize, bmColW);
             ImGui.TableHeadersRow();
 
             int sortCol = 1; bool sortAsc = true;
@@ -3909,7 +4744,7 @@ ImGui.Spacing();
             {
                 bool s = fav.Contains(id);
                 ImGui.AlignTextToFramePadding();
-                ImGui.PushStyleColor(ImGuiCol.Text, s ? acc2 : new Vector4(0.34f, 0.35f, 0.39f, 1f));
+                ImGui.PushStyleColor(ImGuiCol.Text, s ? acc2 : DimGlyph());
                 if (ImGui.Selectable((s ? "\u2605" : "\u2606") + "##star" + id, false, ImGuiSelectableFlags.None, new Vector2(16f, 0f)))
                 { if (s) fav.Remove(id); else fav.Add(id); config.Save(); }
                 ImGui.PopStyleColor();
@@ -3927,9 +4762,9 @@ ImGui.Spacing();
                 if (multi)
                 {
                     ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0f, 0f, 0f, 0f));
-                    ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.24f, 0.25f, 0.29f, 1f));
-                    ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.24f, 0.25f, 0.29f, 1f));
-                    ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.60f, 0.63f, 0.70f, 1f));
+                    ImGui.PushStyleColor(ImGuiCol.ButtonHovered, ChipHover());
+                    ImGui.PushStyleColor(ImGuiCol.ButtonActive, ChipHover());
+                    ImGui.PushStyleColor(ImGuiCol.Text, ChipText());
                     if (ImGui.ArrowButton("##exp" + id, open ? ImGuiDir.Down : ImGuiDir.Right))
                     { if (open) expandedClusters.Remove(cluKey); else expandedClusters.Add(cluKey); }
                     ImGui.PopStyleColor(4);
@@ -3969,6 +4804,7 @@ ImGui.Spacing();
                     string label = !mapEdit && e.Lab && !string.IsNullOrEmpty(e.Quest) ? e.Quest : e.Name;
                     ImGui.TableSetColumnIndex(2); DrawNamePill("\u2726 " + label, tt, false, false, "", 1, e.Index);
                     InfoCell(mapEdit ? "地图编辑" : e.Lab || string.IsNullOrEmpty(e.Quest) ? "过场动画" : e.Quest);
+                    DrawMapBookmarkCell(4, tt, e.Bg, label, bmKeys);
                 }
             }
 
@@ -3982,6 +4818,7 @@ ImGui.Spacing();
                 ImGui.TableSetColumnIndex(1); ImGui.AlignTextToFramePadding(); ImGui.TextDisabled(c.Primary.Id.ToString());
                 ImGui.TableSetColumnIndex(2); DrawNamePill(c.Key, c.Primary.Id, multi, open, c.Key, 0);
                 InfoCell(InfoText(c));
+                DrawMapBookmarkCell(4, c.Primary.Id, null, c.Key, bmKeys);
                 if (open)
                 {
                     DressingRows(c.Primary.Id);   // b266: the primary's dressings first
@@ -3993,6 +4830,7 @@ ImGui.Spacing();
                         ImGui.TableSetColumnIndex(1); ImGui.AlignTextToFramePadding(); ImGui.TextDisabled(v.Id.ToString());
                         ImGui.TableSetColumnIndex(2); DrawNamePill(v.Name, v.Id, false, false, c.Key, 1);
                         InfoCell(VariantTag(v));
+                        DrawMapBookmarkCell(4, v.Id, null, v.Name, bmKeys);
                         DressingRows(v.Id);
                     }
                 }
@@ -4001,7 +4839,7 @@ ImGui.Spacing();
             {
                 ImGui.TableNextRow();
                 ImGui.TableSetBgColor(ImGuiTableBgTarget.RowBg0,
-                    ImGui.GetColorU32(pinned ? new Vector4(0.20f, 0.16f, 0.06f, 1f) : new Vector4(0.14f, 0.15f, 0.18f, 1f)));
+                    ImGui.GetColorU32(SectionRowBg(pinned)));
                 ImGui.TableSetColumnIndex(0);
                 var p = ImGui.GetCursorScreenPos();
                 float lh = ImGui.GetTextLineHeight();
@@ -4010,7 +4848,7 @@ ImGui.Spacing();
                 var cmin = dl.GetClipRectMin();
                 var cmax = dl.GetClipRectMax();
                 dl.PushClipRect(new Vector2(cmin.X, cmin.Y), new Vector2(rowRightEdge, cmax.Y), false);
-                dl.AddText(new Vector2(p.X + 5f, p.Y), ImGui.GetColorU32(new Vector4(0.66f, 0.70f, 0.78f, 1f)), label);
+                dl.AddText(new Vector2(p.X + 5f, p.Y), ImGui.GetColorU32(ChipText()), label);
                 dl.PopClipRect();
             }
 
@@ -4040,6 +4878,7 @@ ImGui.Spacing();
                 ImGui.PopStyleVar(2);
                 if (ImGui.IsItemHovered()) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
                 InfoCell(string.IsNullOrEmpty(c.Quest) ? ExpLabel(c.Region) : (ExpLabel(c.Region) + " · " + c.Quest));
+                DrawMapBookmarkCell(4, c.Id, c.Bg, c.Name, bmKeys);
             }
 
             // Favourited cutscenes pin into "All" exactly like favourited zones (they already pin in the Cutscenes tab).
@@ -4144,7 +4983,7 @@ ImGui.Spacing();
     {
         bool s = !string.IsNullOrEmpty(bg) && config.FavouriteCutsceneBgs.Contains(bg);
         ImGui.AlignTextToFramePadding();
-        ImGui.PushStyleColor(ImGuiCol.Text, s ? acc : new Vector4(0.34f, 0.35f, 0.39f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.Text, s ? acc : DimGlyph());
         if (ImGui.Selectable((s ? "\u2605" : "\u2606") + "##csstar" + bg, false, ImGuiSelectableFlags.None, new Vector2(16f, 0f)))
             config.ToggleFavouriteCutscene(bg);
         ImGui.PopStyleColor();
@@ -4167,13 +5006,15 @@ ImGui.Spacing();
         var list = shown.ToList();
         var acc2 = Accent();
         var favCs = config.FavouriteCutsceneBgs;
+        var bmKeys = MapBookmarkKeys();
+        float bmColW = ImGui.CalcTextSize("已收藏").X + ImGui.GetStyle().FramePadding.X * 2f + 4f;
 
         // The table's right edge (for spanning section labels across columns), matching DrawZones' SectionRow.
         float rowRightEdge;
         { var tl0 = ImGui.GetCursorScreenPos(); rowRightEdge = tl0.X + ImGui.GetContentRegionAvail().X - 12f; }
 
         var flags = ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY | ImGuiTableFlags.Resizable | ImGuiTableFlags.PadOuterX;
-        if (ImGui.BeginTable("##csstbl", 4, flags, new Vector2(0f, tableHeight)))
+        if (ImGui.BeginTable("##csstbl", 5, flags, new Vector2(0f, tableHeight)))
         {
             SuspendWrap();   // v0.7.432
             ImGui.TableSetupScrollFreeze(0, 1);
@@ -4181,6 +5022,7 @@ ImGui.Spacing();
             ImGui.TableSetupColumn("ID", ImGuiTableColumnFlags.WidthFixed, 48f);
             ImGui.TableSetupColumn("地区 / 场景", ImGuiTableColumnFlags.WidthStretch);
             ImGui.TableSetupColumn("任务", ImGuiTableColumnFlags.WidthFixed, 210f);
+            ImGui.TableSetupColumn("收藏##csbmcol", ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoResize, bmColW);
             ImGui.TableHeadersRow();
 
             void NamePill(string label, int idx, bool indented = false)
@@ -4207,7 +5049,7 @@ ImGui.Spacing();
             {
                 ImGui.TableNextRow();
                 ImGui.TableSetBgColor(ImGuiTableBgTarget.RowBg0,
-                    ImGui.GetColorU32(pinned ? new Vector4(0.20f, 0.16f, 0.06f, 1f) : new Vector4(0.14f, 0.15f, 0.18f, 1f)));
+                    ImGui.GetColorU32(SectionRowBg(pinned)));
                 ImGui.TableSetColumnIndex(0);
                 var p = ImGui.GetCursorScreenPos();
                 float lh = ImGui.GetTextLineHeight();
@@ -4216,7 +5058,7 @@ ImGui.Spacing();
                 var cmin = dl.GetClipRectMin();
                 var cmax = dl.GetClipRectMax();
                 dl.PushClipRect(new Vector2(cmin.X, cmin.Y), new Vector2(rowRightEdge, cmax.Y), false);
-                dl.AddText(new Vector2(p.X + 5f, p.Y), ImGui.GetColorU32(new Vector4(0.66f, 0.70f, 0.78f, 1f)), label);
+                dl.AddText(new Vector2(p.X + 5f, p.Y), ImGui.GetColorU32(ChipText()), label);
                 dl.PopClipRect();
             }
 
@@ -4233,9 +5075,9 @@ ImGui.Spacing();
                 {
                     bool open = expandedClusters.Contains(groupKey);
                     ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0f, 0f, 0f, 0f));
-                    ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.24f, 0.25f, 0.29f, 1f));
-                    ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.24f, 0.25f, 0.29f, 1f));
-                    ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.60f, 0.63f, 0.70f, 1f));
+                    ImGui.PushStyleColor(ImGuiCol.ButtonHovered, ChipHover());
+                    ImGui.PushStyleColor(ImGuiCol.ButtonActive, ChipHover());
+                    ImGui.PushStyleColor(ImGuiCol.Text, ChipText());
                     if (ImGui.ArrowButton("##csexp" + e.Index, open ? ImGuiDir.Down : ImGuiDir.Right))
                     { if (open) expandedClusters.Remove(groupKey); else expandedClusters.Add(groupKey); }
                     ImGui.PopStyleColor(4);
@@ -4246,6 +5088,7 @@ ImGui.Spacing();
                 NamePill(label, e.Index, indented: hasChildren || depth > 0);
                 ImGui.TableSetColumnIndex(3);
                 if (!string.IsNullOrEmpty(e.Quest)) { ImGui.AlignTextToFramePadding(); ImGui.TextDisabled(depth > 0 && e.Lab ? "过场动画" : e.Quest); }
+                DrawMapBookmarkCell(4, e.Id, e.Bg, e.Name, bmKeys);
             }
 
             // b267: entries sharing a stage bg (Bg before '#') form one group: the undressed stage (or the first) is the
@@ -4315,10 +5158,10 @@ ImGui.Spacing();
         for (int i = 0; i < chips.Length; i++)
         {
             bool on = summonsChip == i;
-            ImGui.PushStyleColor(ImGuiCol.Button, on ? Darken(acc, 0.5f) : new Vector4(0.15f, 0.16f, 0.19f, 1f));
-            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.24f, 0.25f, 0.29f, 1f));
-            ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.24f, 0.25f, 0.29f, 1f));
-            ImGui.PushStyleColor(ImGuiCol.Text, on ? Lighten(acc, 1.05f) : new Vector4(0.72f, 0.75f, 0.80f, 1f));
+            ImGui.PushStyleColor(ImGuiCol.Button, on ? Darken(acc, 0.5f) : ChipRest());
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, ChipHover());
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive, ChipHover());
+            ImGui.PushStyleColor(ImGuiCol.Text, on ? Lighten(acc, 1.05f) : ChipText());
             if (ImGui.Button(chips[i] + "##summonchip")) summonsChip = i;
             ImGui.PopStyleColor(4);
             if (i < chips.Length - 1) ImGui.SameLine(0f, 6f);
@@ -5244,59 +6087,46 @@ ImGui.Spacing();
     public void DrawMovementBar()
     {
         if (!showMoveBar) return;
-        var acc = Accent();
-        ImGui.PushStyleColor(ImGuiCol.TitleBg, Darken(acc, 0.32f));
-        ImGui.PushStyleColor(ImGuiCol.TitleBgActive, Darken(acc, 0.55f));
+        using var theme = PushWindowTheme(false);
         ImGui.SetNextWindowSize(new Vector2(300, 0), ImGuiCond.FirstUseEver);
         var flags = ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
         if (!ImGui.Begin("移动##hmsmovebar", ref showMoveBar, flags))
         {
             ImGui.End();
-            ImGui.PopStyleColor(2);
             return;
         }
         DrawMovementBody();
         ImGui.End();
-        ImGui.PopStyleColor(2);
     }
 
     public void DrawAppearanceBar()
     {
         if (!showAppearanceBar) return;
-        var acc = Accent();
-        ImGui.PushStyleColor(ImGuiCol.TitleBg, Darken(acc, 0.32f));
-        ImGui.PushStyleColor(ImGuiCol.TitleBgActive, Darken(acc, 0.55f));
+        using var theme = PushWindowTheme(false);
         ImGui.SetNextWindowSize(new Vector2(300, 0), ImGuiCond.FirstUseEver);
         var flags = ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
         if (!ImGui.Begin("外观##hmsappearancebar", ref showAppearanceBar, flags))
         {
             ImGui.End();
-            ImGui.PopStyleColor(2);
             return;
         }
         DrawAppearanceBody();
         ImGui.End();
-        ImGui.PopStyleColor(2);
     }
 
     // The tear-off Face Control window. Separate floating window; renders only when showFaceBar.
     public void DrawFaceControlBar()
     {
         if (!showFaceBar) return;
-        // Accent the title bar so the tear-off follows the accent config, like the main window.
-        var acc = Accent();
-        ImGui.PushStyleColor(ImGuiCol.TitleBg, Darken(acc, 0.32f));
-        ImGui.PushStyleColor(ImGuiCol.TitleBgActive, Darken(acc, 0.55f));
+        using var theme = PushWindowTheme(false);
         ImGui.SetNextWindowSize(new Vector2(360, 0), ImGuiCond.FirstUseEver);
         if (!ImGui.Begin("面部控制##hmsface", ref showFaceBar))
         {
             ImGui.End();
-            ImGui.PopStyleColor(2);
             return;
         }
         DrawFaceControlBody(true);
         ImGui.End();
-        ImGui.PopStyleColor(2);
     }
 
     // v0.7.252: the tear-off carpet control bar. Separate floating window; renders only when showCarpetBar. The five
@@ -5307,16 +6137,13 @@ ImGui.Spacing();
         var c = Carpet;
         if (c == null) return;
 
-        // Accent the title bar so the tear-off follows the accent config, like the main window.
-        var barAcc = Accent();
-        ImGui.PushStyleColor(ImGuiCol.TitleBg, Darken(barAcc, 0.32f));
-        ImGui.PushStyleColor(ImGuiCol.TitleBgActive, Darken(barAcc, 0.55f));
+        // 窗口皮肤：柔雾玫瑰色板或原版标题栏强调色，using 在 End() 之后配对弹出。
+        using var theme = PushWindowTheme(false);
         ImGui.SetNextWindowSize(new Vector2(330, 0), ImGuiCond.FirstUseEver);
         var flags = ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
-        if (!ImGui.Begin("地毯##hmsbar", ref showCarpetBar, flags))
+        if (!ImGui.Begin("浮空地板##hmsbar", ref showCarpetBar, flags))
         {
             ImGui.End();
-            ImGui.PopStyleColor(2);
             return;
         }
 
@@ -5369,7 +6196,6 @@ ImGui.Spacing();
         }
 
         ImGui.End();
-        ImGui.PopStyleColor(2);
     }
 
     // S316: in-world orientation rings for the carpet patches (renders even when the main window is closed).

@@ -5,6 +5,30 @@ All notable changes to HMapSync (HMS) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0.0] - 2026-12-06 (HMapSync-CN, in development)
+
+### Security
+
+- **Heartbeat position pin & layout self-check** (ported from upstream `248b3a3` / `5a50269`). Keep-alive packets in a virtual session report your real origin position instead of your virtual-map coordinates, and verify packet size and live position fields before writing.
+- **Immediate home restore on mid-session unload.** Disabling or reloading the plugin while in a virtual map writes back the origin position immediately instead of leaving you out of bounds.
+
+### Fixed
+
+- **Weather controls and reset bugs.** Extracted pure routing logic (`WeatherRouting`) so native / env-bank / zero weathers are no longer hijacked by foreign keyframe grafts or double-written across UI and framework threads; fixed `PushMapState`, `Reassert`, env-weather buttons, and phase presets reverting weather to default; fixed the torn-off weather presets popup passing `loadedZone=0` in local mode and added a native weather dropdown plus "恢复本图默认" button to the popup.
+
+### Added
+
+- **★ Favourites (photo bookmarks).** A new first tab saves photo scenes: the map or cutscene stage (with dressing and layout version), camera position and facing, weather, time, BGM / lights / VFX / NPC hiding, and map effects, festivals and hidden scene layers, each group optional. Load jumps to the scene in one click (starts a solo session first if needed) and restores the saved state once the load, reassert and opening gimmick states have settled; on the same scene it applies instantly with no reload. Cards support pin, tag filter, search, inline edit, overwrite from the current scene and Ctrl-click delete.
+- **Share codes.** One or all bookmarks can be copied as an `HMS1:` code (JSON + GZip + Base64) and imported from the clipboard. Imports are size-capped, sanitised (invalid entries dropped, coordinates and time validated) and de-duplicated by name, map, stage and layout.
+- **Shortcuts.** `★ 收藏当前` in the new header strip, `★ 存为拍照收藏` in the spawn panel, and a `+收藏` column in the map library and cutscene list.
+- Unit tests for the share code, sanitising, filtering / sorting and import merge (`PhotoBookmarkCodecTests`).
+
+### Changed
+
+- **Velvet Rose skin.** A berry-black and soft-rose theme for the main window and all six tear-off windows (weather presets, music browser, movement, appearance, face control, floating floor), with card-style panels. On by default; Settings → 外观 switches back to the stock Dalamud colours. The default accent is now rose `#F080A8`; configs still on the old default gold are migrated once, custom accents are kept. The accent presets are rose, gold, violet, azure and emerald.
+- **Header strip.** Every tab shows the session state, the current map or stage with its id, `★ 收藏当前` and (in a session) `退出`. The session status block is two lines instead of four.
+- The main window opens on ★ Favourites by default (Settings → 收藏夹).
+
 ## [1.1.4.1] - 2026-12-01 (HMapSync-CN, in development)
 
 ### Fixed

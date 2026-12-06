@@ -102,6 +102,112 @@ public unsafe class PacketFilterService : IDisposable
         }
     }
 
+    // ── b327 / b329: 心跳位置锁位 + 实时布局自检 ──
+    // 放行的心跳包（约每 10 秒）携带角色当前位置与朝向。锁位后将其覆写为进虚拟地图前的真实起点坐标；
+    // 写入前先校验包长 (0x30) 及 +0x2C..+0x38 三浮点与实时位置是否吻合，连续 3 次不符则停用锁位并提示，避免大更错写。
+    private const int HbPayloadSize = 0x30;
+    private const int HbPosOffset = 0x2C;
+    private const float HbVerifyTolerance = 1.5f;
+    private const int HbVerifyFailLimit = 3;
+    private readonly object poseLock = new();
+    private System.Numerics.Vector3 hbPinPos;
+    private float hbPinRot;
+    private bool hbPinSet;
+    private bool hbLayoutWarned;
+    private System.Numerics.Vector3 livePos;
+    private bool livePosValid;
+    private bool hbVerified;
+    private int hbVerifyFails;
+    private bool hbLayoutBroken;
+
+    public Action<string>? NotifyChat;
+
+    public void SetHeartbeatPin(System.Numerics.Vector3? pos, float rot)
+    {
+        hbPinSet = pos.HasValue;
+        if (pos.HasValue) { hbPinPos = pos.Value; hbPinRot = rot; }
+        hbLayoutWarned = false;
+        hbVerified = false;
+        hbVerifyFails = 0;
+        hbLayoutBroken = false;
+        UpdatePlayerPose(pos);
+        log.Information(pos.HasValue
+            ? $"[HMSync] [HB-PIN] heartbeat position pinned to ({hbPinPos.X:F2}, {hbPinPos.Y:F2}, {hbPinPos.Z:F2}) heading {hbPinRot:F2}."
+            : "[HMSync] [HB-PIN] no local player at session start; heartbeat position cannot be pinned.");
+    }
+
+    public void UpdatePlayerPose(System.Numerics.Vector3? pos)
+    {
+        lock (poseLock)
+        {
+            livePosValid = pos.HasValue;
+            if (pos.HasValue) livePos = pos.Value;
+        }
+    }
+
+    private void ReportHeartbeatLayoutBroken(string why)
+    {
+        if (hbLayoutWarned) return;
+        hbLayoutWarned = true;
+        log.Error("[HMSync] [DRIFT] heartbeat layout NOT verified: " + why + ". Not pinned: the server receives your on-map position this session.");
+        NotifyChat?.Invoke("[HMSync] 检测到游戏更新后心跳包结构变化，本次会话已自动暂停位置隐藏以防发错包，请等待插件适配。");
+    }
+
+    private unsafe void PinHeartbeatPosition(nint pkt)
+    {
+        if (!IsActive) return;
+        try
+        {
+            int size = *(int*)(pkt + 0x08);
+            if (size != HbPayloadSize || !hbPinSet || hbLayoutBroken)
+            {
+                if (size != HbPayloadSize) ReportHeartbeatLayoutBroken($"payload size 0x{size:X}, expected 0x{HbPayloadSize:X}");
+                else if (!hbPinSet) ReportHeartbeatLayoutBroken("no start position was captured");
+                return;
+            }
+
+            float fx = *(float*)(pkt + HbPosOffset);
+            float fy = *(float*)(pkt + HbPosOffset + 4);
+            float fz = *(float*)(pkt + HbPosOffset + 8);
+            if (fx == hbPinPos.X && fy == hbPinPos.Y && fz == hbPinPos.Z) return;
+
+            System.Numerics.Vector3 live;
+            bool haveLive;
+            lock (poseLock) { live = livePos; haveLive = livePosValid; }
+            if (!haveLive) return;
+
+            float dx = fx - live.X, dy = fy - live.Y, dz = fz - live.Z;
+            bool match = float.IsFinite(fx) && float.IsFinite(fy) && float.IsFinite(fz)
+                && dx * dx + dy * dy + dz * dz <= HbVerifyTolerance * HbVerifyTolerance;
+            if (!match)
+            {
+                hbVerifyFails++;
+                log.Warning($"[HMSync] [HB-PIN] heartbeat floats ({fx:F2}, {fy:F2}, {fz:F2}) do not match live position ({live.X:F2}, {live.Y:F2}, {live.Z:F2}); not pinned ({hbVerifyFails}/{HbVerifyFailLimit}).");
+                if (hbVerifyFails >= HbVerifyFailLimit)
+                {
+                    hbLayoutBroken = true;
+                    ReportHeartbeatLayoutBroken($"the position fields at +0x{HbPosOffset:X} did not match the live position {HbVerifyFailLimit} times");
+                }
+                return;
+            }
+
+            hbVerifyFails = 0;
+            if (!hbVerified)
+            {
+                hbVerified = true;
+                log.Information($"[HMSync] [DRIFT] heartbeat layout ok: position fields at +0x{HbPosOffset:X} verified against live position this session.");
+            }
+            *(float*)(pkt + HbPosOffset) = hbPinPos.X;
+            *(float*)(pkt + HbPosOffset + 4) = hbPinPos.Y;
+            *(float*)(pkt + HbPosOffset + 8) = hbPinPos.Z;
+            *(float*)(pkt + HbPosOffset + 12) = hbPinRot;
+        }
+        catch (Exception ex)
+        {
+            log.Error("[HMSync] [HB-PIN] pin failed: " + ex.Message);
+        }
+    }
+
     public void Enable()
     {
         if (IsActive) return;
@@ -195,7 +301,10 @@ public unsafe class PacketFilterService : IDisposable
                 DumpChatPacket("OUTBOUND", a2, 0);
 
             if (opcode == heartbeatOpcode)
+            {
+                PinHeartbeatPosition(a2);   // b327/b329: never report the virtual-map position to the server
                 return sendHook!.Original(a1, a2, a3, a4);
+            }
 
             // Say passthrough (outbound): let the sender's spatial-chat submission reach the server so it delivers /say
             // to co-located peers. Safe + on-model: "idle and chatting" is exactly the cover profile (only chat +

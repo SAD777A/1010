@@ -299,9 +299,37 @@ public class HMSyncConfig : IPluginConfiguration
     // HMS-load scoped, never touches natural play. Default ON.
     public bool AutoDropColliders { get; set; } = true;
 
-    // Action-button / active-toggle accent, user-set in the Config tab. Gold by default. Neutral and Danger are fixed
-    // in the UI; hover and text-on-accent are derived so any accent stays legible.
-    public float[] AccentColor { get; set; } = { 0.83f, 0.62f, 0.20f, 1f };
+    // Action-button / active-toggle accent, user-set in the Config tab. Neutral and Danger are fixed in the UI; hover
+    // and text-on-accent are derived so any accent stays legible. 默认为柔雾玫瑰粉（#F080A8），旧版默认金色见 ClassicGoldAccent。
+    public float[] AccentColor { get; set; } = { 0.941f, 0.502f, 0.659f, 1f };
+
+    public static readonly float[] VelvetRoseAccent = { 0.941f, 0.502f, 0.659f, 1f };   // #F080A8
+    public static readonly float[] ClassicGoldAccent = { 0.83f, 0.62f, 0.20f, 1f };
+
+    // 「柔雾玫瑰」黑粉皮肤：作用于 HMSync 的主窗口和全部独立小窗口；关闭后恢复 Dalamud 原版配色。
+    public bool UseVelvetRoseTheme { get; set; } = true;
+    public bool VelvetRoseAccentMigrated { get; set; } = false;
+
+    // 旧版默认的金色主色迁移为柔雾玫瑰粉，只执行一次；用户自己选过的其他颜色保持不变。
+    public void MigrateVelvetRoseDefault()
+    {
+        if (VelvetRoseAccentMigrated) return;
+        var a = AccentColor;
+        bool isOldGold = a != null && a.Length >= 3
+            && System.Math.Abs(a[0] - ClassicGoldAccent[0]) < 0.02f
+            && System.Math.Abs(a[1] - ClassicGoldAccent[1]) < 0.02f
+            && System.Math.Abs(a[2] - ClassicGoldAccent[2]) < 0.02f;
+        if (a == null || a.Length < 4 || isOldGold)
+            AccentColor = (float[])VelvetRoseAccent.Clone();
+        VelvetRoseAccentMigrated = true;
+        Save();
+    }
+
+    // 拍照收藏夹。
+    public bool DefaultToFavoritesTab { get; set; } = true;        // 打开主窗口时默认进入「★ 收藏夹」
+    public bool FavoriteAutoStartSolo { get; set; } = true;        // 未开会话时加载收藏自动开启单人会话
+    public bool FavoriteAutoApplySceneState { get; set; } = true;  // 场景加载完成后自动还原机位、天气、时间与机关
+    public List<PhotoBookmark> PhotoBookmarks { get; set; } = new();
 
     // Say proximity is fixed game behavior, not a preference - no config. The values match the game (see the
     // SayFilterService constants). "Hide non-session say" is likewise always-on: in a session you're isolated, so any
@@ -546,14 +574,4 @@ public class MapPhasePreset
     public List<ushort> ShownSlotObjects { get; set; } = new();    // slots whose object was visible when saved
 }
 
-public class MapPhaseEffect
-{
-    public ushort Slot { get; set; }
-    public ushort State { get; set; }
-}
-
-public class MapPhaseFestival
-{
-    public ushort Id { get; set; }
-    public ushort Phase { get; set; }
-}
+// MapPhaseEffect / MapPhaseFestival 已移到 Services/PhotoBookmarkModels.cs（类名与命名空间不变），测试项目可直接链接。

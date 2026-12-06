@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <LangVersion>latest</LangVersion>
+        <Nullable>enable</Nullable>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <IsPackable>false</IsPackable>
+        <IsTestProject>true</IsTestProject>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <!-- 直接编译插件里的纯逻辑文件，不引用 HMSync.csproj，避免依赖 Dalamud 运行时。 -->
+        <Compile Include="..\..\Services\WeatherRouting.cs" Link="WeatherRouting.cs" />
+        <Compile Include="..\..\Services\PhotoBookmarkModels.cs" Link="PhotoBookmarkModels.cs" />
+        <Compile Include="..\..\Services\PhotoBookmarkCodec.cs" Link="PhotoBookmarkCodec.cs" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+        <PackageReference Include="xunit" Version="2.9.3" />
+        <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4">
+            <PrivateAssets>all</PrivateAssets>
+            <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+        </PackageReference>
+    </ItemGroup>
+</Project>

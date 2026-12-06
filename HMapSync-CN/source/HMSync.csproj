@@ -3,12 +3,14 @@
         <TargetFramework>net10.0-windows</TargetFramework>
         <LangVersion>latest</LangVersion>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-        <Version>1.1.4.1</Version>
+        <Version>1.2.0.0</Version>
         <AssemblyName>HMSync</AssemblyName>
         <RootNamespace>HMSync</RootNamespace>
         <Nullable>enable</Nullable>
         <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
         <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+        <!-- 单元测试项目在 tests\ 下单独构建，主插件不编译其中的源码。 -->
+        <DefaultItemExcludes>$(DefaultItemExcludes);tests\**</DefaultItemExcludes>
     </PropertyGroup>
 
     <!-- Optional local build overlay: if an HMSync.testing.props file is present next to this project

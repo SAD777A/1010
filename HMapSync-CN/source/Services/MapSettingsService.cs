@@ -82,6 +82,8 @@ public unsafe class MapSettingsService
     public bool HasState { get; private set; }         // has the host set anything this session?
     public byte WeatherId { get; set; }                 // 0 = default/atmospheric (valid); else a legal weather id
     public uint WeatherDonor { get; set; }              // b183: day/night sky-graft donor tt (0 = static weather, no graft) — paired with WeatherId
+    public bool WeatherForced { get; set; }             // 显式指定的天气（含无天气），镜像 config.MapWeatherForced；地图加载时清零
+    public bool IsWeatherOverridden => weatherCram.KfActive || weatherCram.ReplayActive;   // 外来预设 / 昼夜嫁接正在接管天空
     public ushort EorzeaHour { get; set; } = 12;        // 0..23, the forced Eorzea hour (with minute below)
     public byte EorzeaMinute { get; set; }              // 0..59
     public bool TimeForced { get; set; }                // is time being held? (vs let it flow naturally)
@@ -3440,31 +3442,47 @@ public unsafe class MapSettingsService
     {
         // Held HOST STATE (weather/time/explicit BGM pick) is only re-asserted if the host actually set something this
         // session - that's what HasState gates. But it does NOT gate the BGM BASELINE below.
-        if (HasState)
+        // 保留判定交给 WeatherRouting.ShouldReassertKeepHeldWeather：外来预设/嫁接生效中、显式指定（含无天气），
+        // 或已存天气属于本图合法列表或天气库时，都不能被下面的本图默认天气覆盖。
+        bool heldCandidate = HasState && WeatherId != 0 && loadedZoneId != 0;
+        bool heldInLegal = heldCandidate && GetLegalWeather(loadedZoneId).Exists(x => x.id == WeatherId);
+        bool heldInBank = heldCandidate && IsWeatherInLoadedBank(WeatherId);
+        bool overridden = IsWeatherOverridden;
+        bool keepHeldWeather = WeatherRouting.ShouldReassertKeepHeldWeather(HasState, WeatherId, loadedZoneId, heldInLegal, heldInBank,
+            WeatherForced, overridden);
+
+        byte resolvedWeather = 0;   // NB-25: what we engaged and hand back for verbatim broadcast
+        if (keepHeldWeather)
         {
-            // Weather is per-scene: only re-assert a held weather if it's still LEGAL for the map we're now on.
-            if (WeatherId != 0 && loadedZoneId != 0 && GetLegalWeather(loadedZoneId).Exists(x => x.id == WeatherId))
+            if (overridden)
             {
-                // b183: if a day/night sky-graft donor is held (late-join peer, or host synthetic re-load), re-engage the
-                // graft rather than a flat native write — otherwise the reasserted sky stops marching the sun. Donor 0 or a
-                // non-marching set falls straight back to ApplyWeather via SetWeatherOrGraft's own guard.
-                if (WeatherDonor != 0) SetWeatherOrGraft(WeatherId, WeatherDonor);
-                else ApplyWeather(WeatherId);
+                // 用户已通过预设/嫁接套上外来天空：原样保留，广播显示中的天气（引擎字节此时仍是本图原生值）。
+                resolvedWeather = GetDisplayWeather();
             }
-            if (TimeForced) ApplyTime(EorzeaHour, EorzeaMinute);
+            else if (HasState && WeatherForced)
+            {
+                // 显式指定：无天气保持 0；带 donor 重新嫁接；本图天气库内原生写入；否则走统一路由（预设/嫁接）。
+                if (WeatherId == 0) SetWeatherNativeOnly(0);
+                else if (WeatherDonor != 0) SetWeatherOrGraft(WeatherId, WeatherDonor);
+                else if (IsWeatherInLoadedBank(WeatherId)) SetWeatherNativeOnly(WeatherId);
+                else SetWeatherUnified(WeatherId);
+                resolvedWeather = WeatherId;
+            }
+            else
+            {
+                // 本图合法/天气库内的已存天气：原生写入，不经过外来昼夜表。仍带 donor 时（b183 嫁接）照旧重新嫁接。
+                if (WeatherDonor != 0) SetWeatherOrGraft(WeatherId, WeatherDonor);
+                else SetWeatherNativeOnly(WeatherId);
+                resolvedWeather = WeatherId;
+            }
         }
+        if (HasState && TimeForced) ApplyTime(EorzeaHour, EorzeaMinute);
 
         // WEATHER ENGAGE (S328ac) - like the BGM baseline below, runs on EVERY load. The host's own weather write on a
         // synthetic load can otherwise land as a stale/generic sky (fair skies) rather than the map's real weather. If
         // no explicit host weather is held (or it's illegal here), assert the zone's NATIVE weather so the host shows
-        // the true sky and broadcasts a concrete id. Explicit legal pick already applied above; this is the baseline.
-        byte resolvedWeather = 0;   // NB-25: what we engaged and hand back for verbatim broadcast
-        bool heldWeatherApplied = HasState && WeatherId != 0 && loadedZoneId != 0 && GetLegalWeather(loadedZoneId).Exists(x => x.id == WeatherId);
-        if (heldWeatherApplied)
-        {
-            resolvedWeather = WeatherId;   // the held, still-legal pick
-        }
-        else if (loadedZoneId != 0 || ActiveStageBgForWeather != null)
+        // the true sky and broadcasts a concrete id. A held weather was already handled above; this is the baseline.
+        if (!keepHeldWeather && (loadedZoneId != 0 || ActiveStageBgForWeather != null))
         {
             // NB-39: a cutscene stage resolves its own AUTHORED weather from its .lvb first (the donor territory is a
             // borrowed real zone — an interior donor gives weather 0 = None, so every cutscene popped atmospheric). Fall
