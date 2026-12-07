@@ -104,10 +104,12 @@ public unsafe class PacketFilterService : IDisposable
 
     // ── b327 / b329: 心跳位置锁位 + 实时布局自检 ──
     // 放行的心跳包（约每 10 秒）携带角色当前位置与朝向。锁位后将其覆写为进虚拟地图前的真实起点坐标；
-    // 写入前先校验包长 (0x30) 及 +0x2C..+0x38 三浮点与实时位置是否吻合，连续 3 次不符则停用锁位并提示，避免大更错写。
+    // 每次先校验包长 (0x30)；本会话首次写入前再核对 +0x2C..+0x38 的坐标与实时位置是否吻合，连续 3 次不符则停用锁位并提示，避免大更错写。
+    // 核对只比水平距离：飞行时心跳里的高度比实时位置高约 1.5，高速移动时还有约 2 的滞后；布局错位时读出的是无关数值，会远超容差。
+    // 核对通过一次即确认了本会话的包结构，之后不再复核，免得飞行时误判而停用锁位、把地图内坐标发给服务器。
     private const int HbPayloadSize = 0x30;
     private const int HbPosOffset = 0x2C;
-    private const float HbVerifyTolerance = 1.5f;
+    private const float HbVerifyTolerance = 8f;
     private const int HbVerifyFailLimit = 3;
     private readonly object poseLock = new();
     private System.Numerics.Vector3 hbPinPos;
@@ -171,29 +173,29 @@ public unsafe class PacketFilterService : IDisposable
             float fz = *(float*)(pkt + HbPosOffset + 8);
             if (fx == hbPinPos.X && fy == hbPinPos.Y && fz == hbPinPos.Z) return;
 
-            System.Numerics.Vector3 live;
-            bool haveLive;
-            lock (poseLock) { live = livePos; haveLive = livePosValid; }
-            if (!haveLive) return;
-
-            float dx = fx - live.X, dy = fy - live.Y, dz = fz - live.Z;
-            bool match = float.IsFinite(fx) && float.IsFinite(fy) && float.IsFinite(fz)
-                && dx * dx + dy * dy + dz * dz <= HbVerifyTolerance * HbVerifyTolerance;
-            if (!match)
-            {
-                hbVerifyFails++;
-                log.Warning($"[HMSync] [HB-PIN] heartbeat floats ({fx:F2}, {fy:F2}, {fz:F2}) do not match live position ({live.X:F2}, {live.Y:F2}, {live.Z:F2}); not pinned ({hbVerifyFails}/{HbVerifyFailLimit}).");
-                if (hbVerifyFails >= HbVerifyFailLimit)
-                {
-                    hbLayoutBroken = true;
-                    ReportHeartbeatLayoutBroken($"the position fields at +0x{HbPosOffset:X} did not match the live position {HbVerifyFailLimit} times");
-                }
-                return;
-            }
-
-            hbVerifyFails = 0;
             if (!hbVerified)
             {
+                System.Numerics.Vector3 live;
+                bool haveLive;
+                lock (poseLock) { live = livePos; haveLive = livePosValid; }
+                if (!haveLive) return;
+
+                float dx = fx - live.X, dz = fz - live.Z;
+                bool match = float.IsFinite(fx) && float.IsFinite(fy) && float.IsFinite(fz)
+                    && dx * dx + dz * dz <= HbVerifyTolerance * HbVerifyTolerance;
+                if (!match)
+                {
+                    hbVerifyFails++;
+                    log.Warning($"[HMSync] [HB-PIN] heartbeat floats ({fx:F2}, {fy:F2}, {fz:F2}) do not match live position ({live.X:F2}, {live.Y:F2}, {live.Z:F2}); not pinned ({hbVerifyFails}/{HbVerifyFailLimit}).");
+                    if (hbVerifyFails >= HbVerifyFailLimit)
+                    {
+                        hbLayoutBroken = true;
+                        ReportHeartbeatLayoutBroken($"the position fields at +0x{HbPosOffset:X} did not match the live position {HbVerifyFailLimit} times");
+                    }
+                    return;
+                }
+
+                hbVerifyFails = 0;
                 hbVerified = true;
                 log.Information($"[HMSync] [DRIFT] heartbeat layout ok: position fields at +0x{HbPosOffset:X} verified against live position this session.");
             }

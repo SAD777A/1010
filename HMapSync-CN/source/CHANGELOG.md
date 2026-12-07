@@ -5,6 +5,12 @@ All notable changes to HMapSync (HMS) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.5.0] - 2026-12-07 (HMapSync-CN, in development)
+
+### Fixed
+
+- **The heartbeat position pin switched itself off while flying.** The layout check compared every heartbeat with the live position. In flight the heartbeat height runs about 1.5 above the live position and fast movement adds about 2 of lag, so three misses in a row stopped the pin and the server received the on-map position for the rest of the session. The check now runs only until it passes once per session and compares horizontal distance with a tolerance of 8; the packet size is still checked on every heartbeat.
+
 ## [1.2.4.0] - 2026-12-07 (HMapSync-CN, in development)
 
 ### Added
