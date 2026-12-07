@@ -20,10 +20,10 @@ namespace HMSync.Services;
 // ============================================================================
 public sealed class CutsceneStageService : IDisposable
 {
-    public sealed record Stage(string Name, string Bg, bool Experimental, string Quest = "", uint TerritoryId = 0, (float X, float Y, float Z)? Spawn = null, float? Facing = null, uint DressingRow = 0, bool Lab = false, bool SetPiece = false)
+    public sealed record Stage(string Name, string Bg, bool Experimental, string Quest = "", uint TerritoryId = 0, (float X, float Y, float Z)? Spawn = null, float? Facing = null, uint DressingRow = 0, bool Lab = false, bool SetPiece = false, bool EarlyAccess = false)
     {
         public string Expansion => Bg.StartsWith("ex") && Bg.Length >= 3
-            ? (Bg[..3] switch { "ex1" => "HW", "ex2" => "SB", "ex3" => "ShB", "ex4" => "EW", "ex5" => "DT", _ => "ARR" })
+            ? (Bg[..3] switch { "ex1" => "HW", "ex2" => "SB", "ex3" => "ShB", "ex4" => "EW", "ex5" => "DT", "ex6" => "EC", _ => "ARR" })
             : "ARR";
         public string Code => Bg.Split('/').Last();   // "n4e5" - searchable tag for the ID column
         // b260: identity. Dressed variants share their map's bg (two hangar scenes on z3b1), so anything that tells
@@ -31,7 +31,7 @@ public sealed class CutsceneStageService : IDisposable
         public string Key => DressingRow != 0 ? Bg + "#" + DressingRow : Bg;
     }
 
-    private static readonly Stage[] AllStages =
+    private static readonly Stage[] CuratedStages =
     {
         new("Knights of the round table", "ex1/01_roc_r2/evt/r2e2/level/r2e2", false, "Alphinaud's Way", Spawn: (0.3802f, 0.05f, 16.0202f), Facing: -3.13f),
         new("St Endalim's Scholasticate office", "ex1/01_roc_r2/evt/r2e7/level/r2e7", false, "Balancing the Spear", Spawn: (0.1282f, 0.0f, 5.9394f), Facing: 3.1332f),
@@ -143,6 +143,13 @@ public sealed class CutsceneStageService : IDisposable
         new("Shaaloani", "ex5/01_xkt_x6/evt/x6e3/level/x6e3", false, "All Aboard", DressingRow: 3346),
     };
 
+    // 8.0 抢先地图（EarlyAccessEx6.Zones）追加在手工整理的舞台之后，需 Penumbra 挂载资产后才能加载。
+    // 必须声明在 CuratedStages 之后：静态字段按文本顺序初始化。
+    private static readonly Stage[] AllStages = CuratedStages
+        .Concat(EarlyAccessEx6.Zones.Select(z => new Stage(z.Name, z.Bg, false,
+            Spawn: (z.SpawnX, z.SpawnY, z.SpawnZ), Facing: z.Facing, EarlyAccess: true)))
+        .ToArray();
+
     private readonly IPluginLog log;
     private readonly IDataManager data;
     private readonly ZoneLoadService zoneLoad;
@@ -210,6 +217,10 @@ public sealed class CutsceneStageService : IDisposable
     {
         var seg = s.Bg.Split('/');
         var code = seg.Length > 1 ? seg[1] : "";
+        if (s.Expansion == "EC")   // ex6/01_vsl_v7 · ex6/02_qts_q7：区域码在序号之后
+            return code.Contains("_vsl_", StringComparison.Ordinal) ? "8.0 新大陆"
+                 : code.Contains("_qts_", StringComparison.Ordinal) ? "8.0 极寒雪域"
+                 : "8.0 Evercold";
         var area = code.Length >= 3 ? code[..3] : code;
         return area switch
         {
@@ -327,6 +338,12 @@ public sealed class CutsceneStageService : IDisposable
     {
         resolvedName = ""; resolvedTag = ""; otherMatches = 0;
         if (string.IsNullOrWhiteSpace(query)) return -1;
+        int ea = ResolveStageText(query);
+        if (ea >= 0)
+        {
+            resolvedName = SceneNames.Stage(Stages[ea]); resolvedTag = Stages[ea].Code;
+            return ea;
+        }
         var q = query.Trim().ToLowerInvariant();
 
         int bestIdx = -1, bestTier = int.MaxValue; bool bestExp = true; int bestLen = int.MaxValue;
@@ -359,6 +376,33 @@ public sealed class CutsceneStageService : IDisposable
         }
         otherMatches = matches > 0 ? matches - 1 : 0;
         return bestIdx;
+    }
+
+    /// <summary>
+    /// 8.0 抢先地图的强匹配：区域码（v7t1）、舞台路径（含 bg/ 前缀、.lvb 后缀或缺末尾码的 .../level），
+    /// 中文名子串（≥2 字符，如「新主城」「雪原」）与英文名全名；单独输入 8.0 / ex6 / evercold 时取第一张。
+    /// 英文只认全名，避免 city / field 之类的短词抢走普通地图名查找。
+    /// 命中返回 <see cref="Stages"/> 下标，否则 -1。/hms load 用它在地图名查找之前直接锁定 8.0 地图。
+    /// </summary>
+    public int ResolveStageText(string query)
+    {
+        if (string.IsNullOrWhiteSpace(query)) return -1;
+        var q = query.Trim();
+        var spec = EarlyAccessEx6.FindByBg(q);
+        if (spec == null)
+        {
+            if (q is "8.0" || q.Equals("ex6", StringComparison.OrdinalIgnoreCase) || q.Equals("evercold", StringComparison.OrdinalIgnoreCase))
+                spec = EarlyAccessEx6.Zones[0];
+            else if (q.Length >= 2)
+                foreach (var z in EarlyAccessEx6.Zones)
+                    if (z.DisplayNameZh.Contains(q, StringComparison.OrdinalIgnoreCase) || z.Name.Equals(q, StringComparison.OrdinalIgnoreCase))
+                    { spec = z; break; }
+        }
+        if (spec == null) return -1;
+        var list = Stages;
+        for (int i = 0; i < list.Count; i++)
+            if (list[i].EarlyAccess && list[i].Bg == spec.Bg) return i;
+        return -1;
     }
 
     public void Dispose() { detect.Dispose(); }

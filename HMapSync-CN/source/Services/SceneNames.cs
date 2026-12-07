@@ -36,6 +36,7 @@ public static class SceneNames
 
     public static string Stage(CutsceneStageService.Stage stage)
     {
+        if (stage.EarlyAccess && EarlyAccessEx6.FindByBg(stage.Bg) is { } ex6) return ex6.DisplayNameZh;
         var name = stage.Name;
         if (Names.Places.TryGetValue(name, out var zh)) return zh;
 

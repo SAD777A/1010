@@ -2,23 +2,16 @@
   "Author": "Enceladeum (HMapSync), modified by 1010",
   "Name": "HMapSync-CN",
   "InternalName": "HMSync",
-  "AssemblyVersion": "1.2.1.0",
-  "Changelog": "1.2.1.0：基于国服绝亚通关 ARR 录像完整补齐「亚历山大绝境战（887）」10 个实战阶段流程（含精确开场快照、全部 7 个机关槽位、6 套原生专属天气 2/105/71/72/108/132、P3 断绝巨像、P4 未来观测加速/静止/终审神像以及通关胜利舞台）。1.2.0.1：柔雾玫瑰黑粉皮肤、全量副本名搜索、独立拍照收藏夹与天气 Bug 修复。",
+  "AssemblyVersion": "1.2.2.0",
   "Description": "【开发中，未经完整实测】HMapSync（作者 Enceladeum）的修改版：国服适配、柔雾玫瑰黑粉皮肤、独立拍照收藏夹与分享码、场地机关与阶段、布局版本、中文场景名。仅支持国服，不能与原版 HMapSync 同时启用。AGPL-3.0，源码随包发布在同一仓库。",
-  "Punchline": "【开发中】自由探索全游戏的地图与场景（国服）",
   "ApplicableVersion": "any",
-  "DalamudApiLevel": 15,
-  "LoadPriority": 0,
-  "Tags": [
-    "exploration",
-    "map",
-    "gpose"
-  ],
-  "AcceptsFeedback": false,
-  "CanUnloadAsync": false,
-  "IconUrl": "https://raw.githubusercontent.com/Enceladeum/HMapSync/main/images/icon.png",
   "RepoUrl": "https://github.com/SAD777A/1010/tree/main/HMapSync-CN",
-  "DownloadLinkInstall": "https://raw.githubusercontent.com/SAD777A/1010/main/HMapSync-CN/HMSync.zip",
-  "DownloadLinkUpdate": "https://raw.githubusercontent.com/SAD777A/1010/main/HMapSync-CN/HMSync.zip",
-  "DownloadLinkTesting": "https://raw.githubusercontent.com/SAD777A/1010/main/HMapSync-CN/HMSync.zip"
+  "DalamudApiLevel": 15,
+  "LoadRequiredState": 0,
+  "LoadSync": false,
+  "CanUnloadAsync": false,
+  "LoadPriority": 0,
+  "IconUrl": "https://raw.githubusercontent.com/Enceladeum/HMapSync/main/images/icon.png",
+  "Punchline": "【开发中】自由探索全游戏的地图与场景（国服）",
+  "AcceptsFeedback": false
 }

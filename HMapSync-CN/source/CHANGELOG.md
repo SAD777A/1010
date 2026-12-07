@@ -5,6 +5,16 @@ All notable changes to HMapSync (HMS) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.2.0] - 2026-12-07 (HMapSync-CN, in development)
+
+### Added
+
+- **8.0 (Evercold) early-access maps.** Four ex6 stages extracted from the benchmark build — `v7t1` new city, `v7f1` field, `v7f3` volcanic highlands, `q7f2` frozen snowfield — load as bg-swap stages once their assets are mounted through Penumbra (default collection). Measured spawn points / facings and `.lvb` native weather lists (default Fair Skies, `q7f2` Snow) are built in.
+- **"8.0 抢先" chip in the Zones tab.** Mount status card (Penumbra connection, `X/4` maps mounted, refresh, copy asset path, debug "force load" toggle) plus a per-map list with mount dot, favourite star, area summary, spawn summary and an Enter button. The maps are also searchable from "All" by Chinese / English name, zone code, `8.0` or stage path, and `/hms load v7t1` (or `q7f2`, `新主城`, `ex6/.../level`) resolves directly.
+- **Penumbra mount probe** (`PenumbraStageProbe`) over the Penumbra v5 IPC labels (`ApiVersion.V5`, `ResolveDefaultPath`) with a 2-second cache; no new NuGet dependency. Loading an unmounted 8.0 map is blocked with a chat hint instead of dropping into a black void (override: `AllowUnmountedEx6Load`).
+- **Auto floating floor on 8.0 maps.** After the first map reassert on an ex6 stage the carpet turns on automatically to cover collision gaps in the benchmark assets; it can be turned off from the Carpet tab as usual.
+- **8.0 native weathers in the weather dropdown.** On a loaded ex6 stage the dropdown lists the stage's `.lvb` weathers (unknown ids show as `8.0 天气 #id`) instead of the donor map's WeatherRate; 7.x extra presets and grafts still work.
+
 ## [1.2.1.0] - 2026-12-07 (HMapSync-CN, in development)
 
 ### Added

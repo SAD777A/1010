@@ -13,6 +13,7 @@
         <Compile Include="..\..\Services\WeatherRouting.cs" Link="WeatherRouting.cs" />
         <Compile Include="..\..\Services\PhotoBookmarkModels.cs" Link="PhotoBookmarkModels.cs" />
         <Compile Include="..\..\Services\PhotoBookmarkCodec.cs" Link="PhotoBookmarkCodec.cs" />
+        <Compile Include="..\..\Services\EarlyAccessEx6.cs" Link="EarlyAccessEx6.cs" />
     </ItemGroup>
 
     <ItemGroup>

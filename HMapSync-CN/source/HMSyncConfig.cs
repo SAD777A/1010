@@ -331,6 +331,9 @@ public class HMSyncConfig : IPluginConfiguration
     public bool FavoriteAutoApplySceneState { get; set; } = true;  // 场景加载完成后自动还原机位、天气、时间与机关
     public List<PhotoBookmark> PhotoBookmarks { get; set; } = new();
 
+    // 8.0 抢先地图：未检测到 Penumbra 挂载时仍允许加载（排错用，默认关闭，避免误进黑屏虚空）。
+    public bool AllowUnmountedEx6Load { get; set; } = false;
+
     // Say proximity is fixed game behavior, not a preference - no config. The values match the game (see the
     // SayFilterService constants). "Hide non-session say" is likewise always-on: in a session you're isolated, so any
     // /say from outside the session is hidden (in-session members are heard via the passthrough + proximity cull).

@@ -239,11 +239,36 @@ public unsafe class MapSettingsService
     }
 
     /// <summary>
+    /// 8.0 抢先地图的原生天气（.lvb 实测，首项为默认）。7.x 天气表里没有名字的 ID 显示为「8.0 天气 #id」。
+    /// 非 ex6 舞台返回 false。天气选单在 8.0 地图上用它替代 donor 地图的 WeatherRate 列表。
+    /// </summary>
+    public bool TryGetEx6StageWeathers(string? stageBg, out List<(byte id, string name)> weathers, out byte defaultWeather)
+    {
+        weathers = new List<(byte, string)>();
+        defaultWeather = EarlyAccessEx6.GetDefaultWeather(stageBg);
+        var ids = EarlyAccessEx6.GetNativeWeathers(stageBg);
+        if (ids.Length == 0) return false;
+        weathers.Add((0, "Default / atmospheric"));
+        foreach (var id in ids)
+        {
+            if (id == 0 || weathers.Exists(w => w.id == id)) continue;
+            weathers.Add((id, TryGetSheetWeatherName(id) ?? "8.0 天气 #" + id));
+        }
+        return true;
+    }
+
+    /// <summary>
     /// A weather id's display name (names only). 0 → "Default / atmospheric". Falls back to "Weather {id}".
     /// </summary>
     public string WeatherName(byte id)
     {
         if (id == 0) return "Default / atmospheric";
+        return TryGetSheetWeatherName(id) ?? "Weather " + id;
+    }
+
+    // Weather 表里的名字；没有该行或名字为空时返回 null。
+    private string? TryGetSheetWeatherName(byte id)
+    {
         try
         {
             var weatherSheet = dataManager.GetExcelSheet<Weather>();
@@ -254,7 +279,7 @@ public unsafe class MapSettingsService
             }
         }
         catch { /* fall through */ }
-        return "Weather " + id;
+        return null;
     }
 
     // S327e: read the BGM the game is CURRENTLY playing (scene 0 = the zone/field theme priority). Lets the Music row
@@ -3275,6 +3300,9 @@ public unsafe class MapSettingsService
     public byte GetStageDefaultWeather(string? stageBg)
     {
         if (string.IsNullOrWhiteSpace(stageBg)) return 0;
+        // 8.0 抢先地图：.lvb 只在 Penumbra 挂载的磁盘文件里，Lumina 读 7.x sqpack 读不到，直接用实测默认天气。
+        byte ex6Default = EarlyAccessEx6.GetDefaultWeather(stageBg);
+        if (ex6Default != 0) return ex6Default;
         if (stageWeatherCache.TryGetValue(stageBg, out var cached)) return cached;
         byte result = 0;
         try
@@ -3445,7 +3473,9 @@ public unsafe class MapSettingsService
         // 保留判定交给 WeatherRouting.ShouldReassertKeepHeldWeather：外来预设/嫁接生效中、显式指定（含无天气），
         // 或已存天气属于本图合法列表或天气库时，都不能被下面的本图默认天气覆盖。
         bool heldCandidate = HasState && WeatherId != 0 && loadedZoneId != 0;
-        bool heldInLegal = heldCandidate && GetLegalWeather(loadedZoneId).Exists(x => x.id == WeatherId);
+        bool heldInLegal = heldCandidate && (GetLegalWeather(loadedZoneId).Exists(x => x.id == WeatherId)
+            || (EarlyAccessEx6.IsEx6StageBg(ActiveStageBgForWeather)
+                && Array.IndexOf(EarlyAccessEx6.GetNativeWeathers(ActiveStageBgForWeather), WeatherId) >= 0));
         bool heldInBank = heldCandidate && IsWeatherInLoadedBank(WeatherId);
         bool overridden = IsWeatherOverridden;
         bool keepHeldWeather = WeatherRouting.ShouldReassertKeepHeldWeather(HasState, WeatherId, loadedZoneId, heldInLegal, heldInBank,

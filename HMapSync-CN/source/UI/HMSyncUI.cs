@@ -114,6 +114,10 @@ public class HMSyncUI
     // S315: direct reference to the carpet service for the Carpet tab (live two-way binding to its
     // tunables). Set by the plugin after construction.
     public CarpetService? Carpet;
+    // 8.0 抢先页：Penumbra 挂载检测（插件构造后注入）；未注入时按未连接显示。
+    public PenumbraStageProbe? PenumbraProbe;
+    // 当前已加载舞台的 bg（未加载 / 普通地图为 null）。8.0 地图的天气选单按它取原生天气列表。
+    public Func<string?>? CurrentStageBg;
 
     // S248: Glamourer cosmetic-toggle badges. The plugin reads Glamourer state and pushes it here
     // (UI never calls IPC directly). glamourerKnown=false → Glamourer absent or state unreadable
@@ -377,6 +381,7 @@ public class HMSyncUI
     }
     // Cached lists for the loaded map's Time & weather (rebuilt when the loaded zone changes).
     private uint mapSettingsCachedTerritory = uint.MaxValue;
+    private string? mapSettingsCachedStageBg;   // 缓存所对应的 8.0 舞台（非 ex6 为 null），切换舞台时同 tt 也要重建
     private List<(byte id, string name)>? mapWeatherChoices;   // the map's legal/accepted weathers
     private List<(uint id, string name)>? mapBgmChoices;
     private byte mapDefaultWeather;                      // the territory's native weather (for the "Default -" label)
@@ -2200,10 +2205,23 @@ public class HMSyncUI
     // (the pop-out) so a torn-off window still tracks zone changes when the Map Control tab isn't the one being drawn.
     private void RefreshWeatherCacheFor(uint tt)
     {
-        if (MapSettings == null || tt == mapSettingsCachedTerritory) return;
+        if (MapSettings == null) return;
+        // 8.0 抢先地图挂在 donor 地图上，donor 的 WeatherRate 不对：已加载的 ex6 舞台改用 .lvb 实测的原生天气。
+        string? ex6Bg = CurrentStageBg?.Invoke();
+        if (!EarlyAccessEx6.IsEx6StageBg(ex6Bg) || CurrentLoadedZone?.Invoke() != tt) ex6Bg = null;
+        if (tt == mapSettingsCachedTerritory && ex6Bg == mapSettingsCachedStageBg) return;
         mapSettingsCachedTerritory = tt;
-        mapWeatherChoices = MapSettings.GetLegalWeather(tt);
-        mapDefaultWeather = MapSettings.GetDefaultWeather(tt);
+        mapSettingsCachedStageBg = ex6Bg;
+        if (ex6Bg != null && MapSettings.TryGetEx6StageWeathers(ex6Bg, out var ex6Weathers, out var ex6Default))
+        {
+            mapWeatherChoices = ex6Weathers;
+            mapDefaultWeather = ex6Default;
+        }
+        else
+        {
+            mapWeatherChoices = MapSettings.GetLegalWeather(tt);
+            mapDefaultWeather = MapSettings.GetDefaultWeather(tt);
+        }
         mapBgmChoices = MapSettings.GetBgmChoices(tt, MapSettings.GetDefaultBgm(tt));
         mapAllWeather = null;   // lazy-rebuilt if "Extra presets" is open
         localPickWeather = 0; localPickDonor = 0;   // drop the local-cinematic accent pick on a zone change
@@ -2818,7 +2836,7 @@ public class HMSyncUI
         // b240: no Cutscenes chip - cutscene music isn't reachable through the territory/LGB machinery (director-driven per
         // scene, not bound to a browsable territory). b242: no "All" chip - it built the whole flat catalog on open (the
         // launch-stutter path); every chip is now a bounded lazy category. Orchestrion appended as its own chip.
-        foreach (var c in Categories) { if (c == "All" || c == "Cutscenes") continue; list.Add(c); }
+        foreach (var c in Categories) { if (c == "All" || c == "Cutscenes" || c == "Evercold") continue; list.Add(c); }   // 8.0 抢先同为舞台，无地图 BGM
         list.AddRange(Services.MapSettingsService.AttributedBgmChips);   // b315/b316: titled tracks with no duty or zone, by kind
         list.Add("Orchestrion");
         return list.ToArray();
@@ -4324,20 +4342,20 @@ ImGui.Spacing();
         ["Solo Instances"] = "单人剧情", ["Solo Duty"] = "单人任务", ["Dungeon"] = "迷宫挑战", ["Variant & Criterion"] = "多变/异闻迷宫",
         ["Trial"] = "讨伐歼灭战", ["Raid"] = "大型任务", ["Deep Dungeon"] = "深层迷宫", ["PvP"] = "PvP", ["Waiting Room"] = "等候室",
         ["Seasonal"] = "季节活动", ["Treasure Map"] = "藏宝图", ["Cosmic Exploration"] = "宇宙探索", ["Field Operations"] = "特殊场景探索",
-        ["Gold Saucer"] = "金碟游乐场", ["Seaships"] = "船上场景", ["Cutscenes"] = "过场动画", ["Other"] = "其他", ["Orchestrion"] = "管弦乐琴",
+        ["Gold Saucer"] = "金碟游乐场", ["Seaships"] = "船上场景", ["Cutscenes"] = "过场动画", ["Evercold"] = "8.0 抢先", ["Other"] = "其他", ["Orchestrion"] = "管弦乐琴",
         ["Cutscene themes"] = "过场主题", ["Mount themes"] = "坐骑主题", ["Event & misc"] = "活动与杂项",
     };
     private static string CatLabel(string key) => CatLabels.TryGetValue(key, out var v) ? v : key;
 
     // Cutscene stages carry an expansion code (Stage.Expansion); show the CN short name instead.
-    private static int ExpOrd(string code) => code switch { "ARR" => 0, "HW" => 1, "SB" => 2, "ShB" => 3, "EW" => 4, "DT" => 5, _ => 9 };
+    private static int ExpOrd(string code) => code switch { "ARR" => 0, "HW" => 1, "SB" => 2, "ShB" => 3, "EW" => 4, "DT" => 5, "EC" => 6, _ => 9 };
     private static string ExpLabel(string code) { int i = ExpOrd(code); return i < ExShort.Length ? ExShort[i] : code; }
 
     private static readonly string[] Categories =
     {
         "All", "World", "City", "Inn", "Housing", "Solo Instances", "Solo Duty",
         "Dungeon", "Variant & Criterion", "Trial", "Raid", "Deep Dungeon", "PvP",
-        "Waiting Room", "Seasonal", "Treasure Map", "Cosmic Exploration", "Field Operations", "Gold Saucer", "Seaships", "Cutscenes", "Other",
+        "Waiting Room", "Seasonal", "Treasure Map", "Cosmic Exploration", "Field Operations", "Gold Saucer", "Seaships", "Cutscenes", "Evercold", "Other",
     };
 
     // v0.7.235: curated Seaships chip - ship-deck and voyage territories (thematic, RP-friendly, not something you'd
@@ -4352,7 +4370,7 @@ ImGui.Spacing();
         "ex2/03_ocn_o3/evt/o3e2/level/o3e2",  // Seaship (o3e2) - NB-38
     };
     // Cutscene stages (populated by the plugin from CutsceneStageService). OnLoadCutscene loads by index.
-    public struct CutsceneEntry { public string Name; public string NameEn; public string Region; public string Quest; public string Code; public string Bg; public uint Id; public int Index; public bool Lab; public bool Dressed; public bool SetPiece; }   // b287 SetPiece: a scene built from bundles, listed in its own subsection   // b263 Lab (auto-ranked set) / b266 Dressed (has a cutscene dressing)
+    public struct CutsceneEntry { public string Name; public string NameEn; public string Region; public string Quest; public string Code; public string Bg; public uint Id; public int Index; public bool Lab; public bool Dressed; public bool SetPiece; public bool EarlyAccess; }   // EarlyAccess: 8.0 抢先地图（需 Penumbra 挂载资产）   // b287 SetPiece: a scene built from bundles, listed in its own subsection   // b263 Lab (auto-ranked set) / b266 Dressed (has a cutscene dressing)
     public List<CutsceneEntry> CutsceneEntries = new();
 
     // b266: dressed entries indexed by territory, rebuilt whenever the plugin swaps in a new CutsceneEntries list.
@@ -4408,9 +4426,10 @@ ImGui.Spacing();
     // client language. Mist 339, The Lavender Beds 340, The Goblet 341, Shirogane 641, Empyreum 979.
     private static readonly uint[] HousingDistrictTerritories = { 339, 340, 341, 641, 979 };
     private static readonly HashSet<string> HousingDistricts = new();
-    private static readonly string[] ExShort = { "重生", "苍穹", "红莲", "暗影", "晓月", "金曦" };
+    // 下标 6 = 8.0 抢先（Evercold，Stage.Expansion "EC"）：只有抢先过场舞台会用到，地图簇的 Ex 不会到 6。
+    private static readonly string[] ExShort = { "重生", "苍穹", "红莲", "暗影", "晓月", "金曦", "8.0" };
     private static readonly string[] ExLong =
-        { "重生之境", "苍穹之禁城", "红莲之狂潮", "暗影之逆焰", "晓月之终焉", "金曦之遗辉" };
+        { "重生之境", "苍穹之禁城", "红莲之狂潮", "暗影之逆焰", "晓月之终焉", "金曦之遗辉", "8.0 抢先体验" };
 
     private enum GroupKind { None, Region, Expansion, Type }
     private static GroupKind GroupKindFor(string cat) => cat switch
@@ -4735,6 +4754,7 @@ ImGui.Spacing();
         ImGui.Spacing();
 
         if (activeCat == "Cutscenes") { DrawCutscenes(tableHeight); return; }
+        if (activeCat == "Evercold") { DrawEvercoldTab(tableHeight); return; }
 
         static bool RowMatchesDuty(ZoneRow v, string q)
         {
@@ -5044,7 +5064,8 @@ ImGui.Spacing();
                     (c.Name.Contains(f, StringComparison.OrdinalIgnoreCase) || c.NameEn.Contains(f, StringComparison.OrdinalIgnoreCase))
                     || c.Region.Contains(f, StringComparison.OrdinalIgnoreCase)
                     || (c.Quest ?? "").Contains(f, StringComparison.OrdinalIgnoreCase)
-                    || (c.Code ?? "").Contains(f, StringComparison.OrdinalIgnoreCase)).ToList();
+                    || (c.Code ?? "").Contains(f, StringComparison.OrdinalIgnoreCase)
+                    || (c.EarlyAccess && c.Bg.Contains(f, StringComparison.OrdinalIgnoreCase))).ToList();   // 8.0 地图也能按舞台路径搜
             }
             else if (activeCat == "Seaships" && CutsceneEntries.Count > 0)
             {
@@ -5222,6 +5243,123 @@ ImGui.Spacing();
             ResumeWrap();
             ImGui.EndTable();
         }
+    }
+
+    // 「地图」页「8.0 抢先」分类：上方挂载状态卡片（Penumbra 连接、已挂载张数、刷新 / 复制路径 / 强制加载），
+    // 下方列出 EarlyAccessEx6.Zones 的 4 张图。进入按钮走 OnLoadCutscene，插件侧仍会做一次挂载检查兜底。
+    private void DrawEvercoldTab(float tableHeight)
+    {
+        var probe = PenumbraProbe;
+        var acc = Accent();
+        var okCol = new Vector4(0.42f, 0.82f, 0.50f, 1f);
+        var warnCol = new Vector4(0.96f, 0.72f, 0.30f, 1f);
+        var ic = System.Globalization.CultureInfo.InvariantCulture;
+        bool penumbraOn = probe?.PenumbraAvailable ?? false;
+        int total = EarlyAccessEx6.Zones.Length;
+        int mountedCount = penumbraOn ? probe!.CountMountedEx6Zones() : 0;
+        bool force = config.AllowUnmountedEx6Load;
+
+        // 与按钮同高的实心圆点；占位用 Dummy，后续 SameLine 的文字需 AlignTextToFramePadding 对齐。
+        void StatusDot(Vector4 col)
+        {
+            float h = ImGui.GetFrameHeight();
+            var p = ImGui.GetCursorScreenPos();
+            ImGui.Dummy(new Vector2(h * 0.6f, h));
+            ImGui.GetWindowDrawList().AddCircleFilled(new Vector2(p.X + h * 0.3f, p.Y + h * 0.5f), h * 0.2f, ImGui.GetColorU32(col));
+        }
+
+        BeginPanel("8.0 抢先体验 · 资产挂载");
+        string status = !penumbraOn ? "未检测到 Penumbra"
+            : mountedCount == 0 ? "已连接 Penumbra，但尚未挂载 8.0 Mod"
+            : "Penumbra 已连接 · 已挂载 " + mountedCount + "/" + total + " 张 8.0 地图";
+        StatusDot(penumbraOn && mountedCount > 0 ? okCol : warnCol);
+        ImGui.SameLine(0f, 4f);
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted(status);
+
+        if (ImGui.Button("刷新检测##ex6refresh")) probe?.ForceRefresh();
+        ImGui.SameLine();
+        if (ImGui.Button("复制 .pmp 路径##ex6pmp")) ImGui.SetClipboardText(EarlyAccessEx6.DefaultPmpPath);
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Penumbra 一键导入包：\n" + EarlyAccessEx6.DefaultPmpPath);
+        ImGui.SameLine();
+        if (ImGui.Button("复制目录路径##ex6copy")) ImGui.SetClipboardText(EarlyAccessEx6.DefaultExportPath);
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("解包目录：\n" + EarlyAccessEx6.DefaultExportPath);
+        const string forceLabel = "跳过检测强制加载（调试）##ex6force";
+        float forceW = ImGui.CalcTextSize(forceLabel, true).X + ImGui.GetFrameHeight() + ImGui.GetStyle().ItemInnerSpacing.X;
+        ImGui.SameLine();
+        if (ImGui.GetContentRegionAvail().X - PanelPad < forceW) ImGui.NewLine();   // 窄窗口时换行，不顶出卡片
+        if (ImGui.Checkbox(forceLabel, ref force)) { config.AllowUnmountedEx6Load = force; config.Save(); }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("未检测到 Penumbra 挂载时仍尝试加载，可能进入黑屏虚空，仅用于排错。");
+
+        ImGui.TextDisabled("在 Penumbra 导入上方 .pmp 包或目录并在「默认合集」启用后即可直接进图；"
+            + "进图首帧会自动开启浮空地板并套用 8.0 原生天气，也可继续使用 7.x 天气预设。回城请点停止或 /hms stop。");
+        EndPanel();
+
+        var f = filter.Trim();
+        var flags = ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY | ImGuiTableFlags.PadOuterX;
+        // 顶部状态卡片已消耗约 110px，这里按剩余高度排表，避免沿用旧 tableHeight 导致底部溢出。
+        float availTableH = MathF.Max(140f, ImGui.GetContentRegionAvail().Y);
+        if (!ImGui.BeginTable("##ex6tbl", 5, flags, new Vector2(0f, availTableH))) return;
+        SuspendWrap();
+        ImGui.TableSetupScrollFreeze(0, 1);
+        ImGui.TableSetupColumn("##ex6dot", ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoResize, ImGui.GetFrameHeight() * 0.6f);
+        ImGui.TableSetupColumn("★##ex6star", ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoResize, 22f);
+        ImGui.TableSetupColumn("地图", ImGuiTableColumnFlags.WidthStretch);
+        ImGui.TableSetupColumn("默认落点", ImGuiTableColumnFlags.WidthFixed, 150f);
+        float goW = ImGui.CalcTextSize("进入").X + ImGui.GetStyle().FramePadding.X * 2f + 12f;
+        ImGui.TableSetupColumn("##ex6go", ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoResize, goW);
+        ImGui.TableHeadersRow();
+
+        int shownRows = 0;
+        for (int zi = 0; zi < EarlyAccessEx6.Zones.Length; zi++)
+        {
+            var z = EarlyAccessEx6.Zones[zi];
+            if (f.Length > 0
+                && !z.DisplayNameZh.Contains(f, StringComparison.OrdinalIgnoreCase)
+                && !z.Name.Contains(f, StringComparison.OrdinalIgnoreCase)
+                && !z.Bg.Contains(f, StringComparison.OrdinalIgnoreCase)
+                && !z.AreaSummary.Contains(f, StringComparison.OrdinalIgnoreCase))
+                continue;
+            shownRows++;
+
+            int csIndex = -1;
+            foreach (var e in CutsceneEntries)
+                if (e.EarlyAccess && e.Bg == z.Bg) { csIndex = e.Index; break; }
+            string? resolved = null;
+            bool mounted = penumbraOn && probe!.IsStageMounted(z.Bg, out resolved);
+
+            ImGui.TableNextRow();
+            ImGui.TableSetColumnIndex(0);
+            StatusDot(mounted ? okCol : DimGlyph());
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(mounted ? "已挂载：" + resolved : "未挂载：Penumbra 默认合集没有重定向 " + EarlyAccessEx6.RequiredLvbGamePath(z.Bg));
+
+            ImGui.TableSetColumnIndex(1);
+            DrawCutsceneStar(z.Bg, acc);
+
+            ImGui.TableSetColumnIndex(2);
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted(z.DisplayNameZh);
+            ImGui.TextDisabled(z.AreaSummary);
+
+            ImGui.TableSetColumnIndex(3);
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextDisabled(string.Format(ic, "({0:0.#}, {1:0.#}, {2:0.#})", z.SpawnX, z.SpawnY, z.SpawnZ));
+
+            ImGui.TableSetColumnIndex(4);
+            bool canLoad = csIndex >= 0 && (mounted || force);
+            if (PrimaryButton("进入##ex6go" + zi, new Vector2(-1f, 0f), canLoad)) OnLoadCutscene?.Invoke(csIndex);
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            {
+                if (csIndex < 0) ImGui.SetTooltip("场景列表尚未就绪。");
+                else if (!mounted && !force) ImGui.SetTooltip("请先在 Penumbra 默认合集启用 8.0 资产 Mod，再点「刷新检测」。");
+                else if (!mounted) ImGui.SetTooltip("未检测到挂载，按「强制加载」尝试进入，可能黑屏。");
+                else ImGui.SetTooltip("进入 " + z.DisplayNameZh + "（未在会话中时先开单人会话）。");
+            }
+        }
+        if (shownRows == 0) { ImGui.TableNextRow(); ImGui.TableSetColumnIndex(2); ImGui.TextDisabled("没有匹配的 8.0 地图。"); }
+        ResumeWrap();
+        ImGui.EndTable();
     }
 
     // S326: class-level section header (the `Section` used elsewhere is a local function scoped to DrawSessionTab).
