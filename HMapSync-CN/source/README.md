@@ -34,7 +34,7 @@ Moniker lets you adjust your nameplate, display chosen nameplate in-HMS session,
 - Load any zone client-side with `/hms load` by zone number, name, GUI, (i.e. /hms load Kugane)
 - Carpet mode - spawn floor underfoot to stand or walk in zones that don't have normal collision, such as high ledges, bridges or landmarks
 - Most zone barriers cleaned up for easy travel. If you're stuck, try `/hms carpet` or `/hms noclip` 
-- Curated spawns for all zones: never spawn out of bounds. You can set your own spawn points too with `/hms memo`
+- Curated spawns for all zones: never spawn out of bounds. You can set your own spawn points too with `/hms memo`, and go back to the spawn with `/hms spawn`
 - Shared weather, BGM and time view via host session control - everyone on the map sees the same thing. Never have a friend emote about rain while you see a dry midday on your end.
 - Hide NPCs to free up the chair you always wanted to use yourself
 - Removed VFX clutter from maps, such as the purple entrance curtain, some boss zone barriers and red/blue border lines for an immersive experience

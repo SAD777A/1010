@@ -4827,6 +4827,65 @@ public unsafe class ZoneLoadService : IDisposable
     };
     private const float BarrierMatchRadius = 3.0f;   // world-pos tolerance (dump vs runtime centre)
 
+    // CN port: /hms wallprobe - which collider is the invisible wall flight runs into. Casts rays from chest height in 8
+    // horizontal directions (forward first) plus up, each with three filter variants, because the stock material filter
+    // (mask 0x4000) may itself skip the boundary materials we are looking for. Read-only.
+    public unsafe List<string> ProbeWall(System.Numerics.Vector3 origin, float facing, float maxDistance)
+    {
+        var lines = new List<string>();
+        var fw = FFXIVClientStructs.FFXIV.Client.System.Framework.Framework.Instance();
+        var bg = fw != null ? fw->BGCollisionModule : null;
+        if (bg == null) { lines.Add("BGCollisionModule 不可用"); return lines; }
+        origin.Y += 1.0f;
+        var flags = stackalloc int[4];
+        var seen = new HashSet<nint>();
+        var variants = new (string name, int layer, int f0, int f2)[]
+        {
+            ("stock", 1, 0x4000, 0x4000),
+            ("nofilter", 1, 0, 0),
+            ("alllayers", -1, 0, 0),
+        };
+        for (int d = 0; d <= 8; d++)
+        {
+            System.Numerics.Vector3 dir;
+            string dname;
+            if (d == 8) { dir = new System.Numerics.Vector3(0, 1, 0); dname = "上"; }
+            else
+            {
+                float a = facing + d * MathF.PI / 4f;
+                dir = new System.Numerics.Vector3(MathF.Sin(a), 0, MathF.Cos(a));
+                dname = d == 0 ? "前" : (d * 45) + "°";
+            }
+            foreach (var (vname, layer, f0, f2) in variants)
+            {
+                flags[0] = f0; flags[1] = 0; flags[2] = f2; flags[3] = 0;
+                var hit = new RaycastHit();
+                var o = origin;
+                if (!bg->RaycastMaterialFilter(&hit, &o, &dir, maxDistance, layer, flags)) continue;
+                var col = hit.Object;
+                string line = dname + " " + vname + " d=" + hit.Distance.ToString("F1") + " mat=0x" + hit.Material.ToString("X");
+                if (col != null)
+                {
+                    var ct = col->GetColliderType();
+                    line += " " + ct + " objMat=0x" + col->ObjectMaterialValue.ToString("X") + "/0x" + col->ObjectMaterialMask.ToString("X")
+                        + " layer=0x" + col->LayerMask.ToString("X") + " vis=" + col->VisibilityFlags
+                        + " key=" + (uint)(col->LayoutObjectId & 0xFFFFFFFF);
+                    System.Numerics.Vector3 t; col->GetTranslation(&t);
+                    line += " at=(" + t.X.ToString("F0") + "," + t.Y.ToString("F0") + "," + t.Z.ToString("F0") + ")";
+                    if (ct == BGColliderType.Mesh)
+                    {
+                        var cm = (ColliderMesh*)col;
+                        try { if (cm->Resource != null) line += " " + cm->Resource->GetPath().ToString(); } catch { }
+                    }
+                    if (!seen.Add((nint)col)) line += " (同上)";
+                }
+                lines.Add(line);
+            }
+        }
+        if (lines.Count == 0) lines.Add(maxDistance.ToString("F0") + " 米内没有命中任何碰撞");
+        return lines;
+    }
+
     private unsafe int SuppressBarrierColliders()
     {
         int hit = 0;

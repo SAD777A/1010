@@ -303,6 +303,7 @@ public class HMSyncUI
     private uint hiddenLayersGeneration;
     public Func<uint>? LoadGeneration;
     public Func<bool>? InSwapStage;
+    public Func<string?>? CurrentMapKey;                 // key for per-map teleport points (stage bg or territory id)
     private readonly Dictionary<uint, SceneLayer> hiddenLayers = new();
     private string layerFilter = "";
     public Action<uint>? EnsureMapEffectSnapshot;
@@ -314,6 +315,7 @@ public class HMSyncUI
     public Func<Vector3?>? LivePosition;                 // live player position (raw XYZ) for the teleport fields
     public Action<Vector3>? OnTeleport;                  // teleport the player to an XYZ target
     public Action<float>? OnTeleportForward;             // propel the player N units along current facing
+    public System.Action? OnReturnToSpawn;               // teleport to this map's spawn (custom if set, else default)
 
     // S326p: "is X currently out" for the dynamic single action buttons (Play/Stop, Summon/Dismiss, Mount/Dismount).
     public Func<bool>? EmotePlaying;
@@ -409,6 +411,9 @@ public class HMSyncUI
     private float tpX, tpY, tpZ;                         // teleport target (live readout; editable on double-click)
     private bool coordsEditing;                          // false = live readout, true = user is editing (entered via double-click)
     private int coordFocusField = -1;                    // which coord field to keyboard-focus on entering edit (-1 = none)
+    private string newTpName = "";                        // name field for the next saved teleport point
+    private int renamingTp = -1;                          // index of the teleport point being renamed (-1 = none)
+    private string renameTpBuf = "";
     private float tpForwardUnits = 500f;                  // "Teleport forward" distance (editable), along current facing
 
     // S328am: hide the ?k=<token> in a displayed URL (log/screenshot hygiene - the token is a bearer credential).
@@ -750,6 +755,22 @@ public class HMSyncUI
 
             if (ImGui.IsItemHovered()) ImGui.SetTooltip(minimised ? "恢复" : "最小化");
 
+            // 赞助小爱心：最小化按钮左边，透明底、粉色图标，点击打开爱发电（设置页「关于与支持」共用同一链接）。
+            ImGui.SetCursorPos(new Vector2(rightX - barH * 3f - btnGap * 2f, tabRowY));
+            ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 0f);
+            ImGui.PushStyleColor(ImGuiCol.Button,        new Vector4(0f, 0f, 0f, 0f));
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(HeartColor.X, HeartColor.Y, HeartColor.Z, 0.18f));
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive,  new Vector4(HeartColor.X, HeartColor.Y, HeartColor.Z, 0.30f));
+            ImGui.PushStyleColor(ImGuiCol.Text,          HeartColor);
+            ImGui.PushFont(UiBuilder.IconFont);
+            if (ImGui.Button(FontAwesomeIcon.Heart.ToIconString() + "##hmsheart", new Vector2(barH, barH)))
+                Dalamud.Utility.Util.OpenLink(AfdianUrl);
+            ImGui.PopFont();
+            ImGui.PopStyleColor(4);
+            ImGui.PopStyleVar();
+
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("支持作者 / 爱发电赞助\n" + AfdianUrl);
+
             ImGui.SetCursorPos(savePos);
         }
 
@@ -833,7 +854,7 @@ public class HMSyncUI
             // NB-8: spawn + teleport are NOT synced map control - they're private, local-only conveniences. A peer
             // can privately tag a spawn point while exploring and teleport to get around the map quicker, without
             // touching anyone else's session. So a guest gets the same Spawn point panel as host/solo.
-            BeginPanel("出生点");
+            BeginPanel("出生点与传送点");
             DrawThisMapControls();
             EndPanel();
         }
@@ -845,7 +866,7 @@ public class HMSyncUI
             DrawTimeAndWeather();
             EndPanel();
 
-            BeginPanel("出生点");
+            BeginPanel("出生点与传送点");
             DrawThisMapControls();
             EndPanel();
 
@@ -1639,6 +1660,8 @@ public class HMSyncUI
             bool hasPw = roomPasswordInput.Trim().Length > 0;
             if (PrimaryButton("加入房间", new Vector2(-1, 0f), hasPw)) RunCommand?.Invoke("join", roomPasswordInput.Trim());
         }
+        // 三种模式共用，放在按钮下方，切换模式时按钮位置不变。
+        ImGui.TextDisabled("建议在房屋、旅馆或军营里开始；节日活动区域里不能加载地图。");
 
         ImGui.Spacing(); ImGui.Separator();
         DrawRecentMaps();
@@ -1798,7 +1821,7 @@ public class HMSyncUI
         // HMS-loaded map or cutscene (movement is legitimate there) OR under research mode. On the bare
         // live zone they're a teleport-to-target cheat, so they're disabled unless research mode is on.
         bool moveBlocked = !(MovementResearchAllowed?.Invoke() ?? false);
-        var labels = new[] { "飞行", "穿墙", "浮空地板" };
+        var labels = new[] { "飞行", "自由飞行", "浮空地板" };
         var subs = new[] { "fly", "noclip", "carpet" };
         var on = new[] { FlyActive?.Invoke() ?? false, NoclipActive?.Invoke() ?? false, CarpetActive?.Invoke() ?? false };
         FlexButtons(3, 78f, 6f, (i, w) =>
@@ -1819,9 +1842,11 @@ public class HMSyncUI
         {
             float speed = config.NoclipSpeedMultiplier;
             ImGui.SetNextItemWidth(160f * ImGui.GetIO().FontGlobalScale);
-            if (ImGui.SliderFloat("穿墙速度##noclipspeed", ref speed, 1f, NoclipService.MaxSpeedMultiplier, "%.1fx"))
+            if (ImGui.SliderFloat("飞行速度##noclipspeed", ref speed, NoclipService.MinSpeedMultiplier, NoclipService.MaxSpeedMultiplier, "%.1fx"))
                 config.NoclipSpeedMultiplier = speed;
             if (ImGui.IsItemDeactivatedAfterEdit()) config.Save();
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("1x 约每秒 " + NoclipService.FreeFlyBaseSpeed.ToString("0") + " 米。WASD 按镜头方向移动，空格上升，Shift 下降。\n超过 1x 只在加载的地图里生效。");
         }
     }
 
@@ -3264,7 +3289,8 @@ public class HMSyncUI
         if (layers == null || layers.Count == 0) return;
 
         ImGui.Spacing();
-        if (!ImGui.CollapsingHeader("场景图层（" + layers.Count + "，已隐藏 " + hiddenLayers.Count + "）##scenelayers")) return;
+        // "###" 让 ID 只取后缀；用 "##" 时整段标题都算进 ID，隐藏一个图层计数一变，标题就被当成新的而收起。
+        if (!ImGui.CollapsingHeader("场景图层（" + layers.Count + "，已隐藏 " + hiddenLayers.Count + "）###scenelayers")) return;
         ImGui.TextDisabled("取消勾选即隐藏该图层。转阶段的场景常按图层切换，例如光暗未来的 P2-3、P4-5、P6-7。");
         ImGui.SetNextItemWidth(-90f);
         ImGui.InputTextWithHint("##layerfilter", "按名称筛选，例如 p4、灯光", ref layerFilter, 64);
@@ -3419,6 +3445,9 @@ public class HMSyncUI
         // Set + reset. Reset is a tidy square - default IconButton, same UndoAlt glyph and dimensions as the
         // time/BGM reverts - greyed when there's nothing to reset.
         ImGui.Spacing();
+        if (ImGui.Button("回到出生点##spawnreturn")) OnReturnToSpawn?.Invoke();
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(hasSpawn ? "传送到自定义出生点。" : "传送到这张地图的默认出生点。");
+        ImGui.SameLine(0f, 8f);
         if (ImGui.Button("设置出生点")) CaptureSpawnFor?.Invoke(loadedZone);
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("把当前位置和朝向保存为这张地图的出生点。");
         ImGui.SameLine(0f, 8f);
@@ -3485,6 +3514,83 @@ ImGui.Spacing();
             if (ImGui.Button("向前传送", new Vector2(-PanelPad, 0f))) OnTeleportForward?.Invoke(tpForwardUnits);
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("向前推进 " + tpForwardUnits.ToString("F0") + " 个单位（沿面朝方向）。");
         }
+
+        DrawTeleportPoints();
+    }
+
+    // CN port: several named teleport points per map, saved in config (UserTeleportPoints). Add the current position,
+    // click 传送 to jump back, double-click a name to rename, × to delete.
+    private void DrawTeleportPoints()
+    {
+        string? key = CurrentMapKey?.Invoke();
+        if (key == null) return;
+        config.UserTeleportPoints.TryGetValue(key, out var points);
+        int count = points?.Count ?? 0;
+
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.TextDisabled("传送点（" + count + "）");
+        ImGui.SetNextItemWidth(-(110f + PanelPad));
+        ImGui.InputTextWithHint("##newtpname", "名称（可留空）", ref newTpName, 32);
+        ImGui.SameLine(0f, 6f);
+        if (ImGui.Button("+ 记录当前位置##addtp", new Vector2(-PanelPad, 0f)) && LivePosition?.Invoke() is { } here)
+        {
+            if (points == null) { points = new List<TeleportPoint>(); config.UserTeleportPoints[key] = points; }
+            string name = newTpName.Trim();
+            points.Add(new TeleportPoint { Name = name.Length > 0 ? name : "传送点 " + (points.Count + 1), X = here.X, Y = here.Y, Z = here.Z });
+            newTpName = "";
+            config.Save();
+        }
+        if (points == null || points.Count == 0)
+        {
+            ImGui.TextDisabled("还没有传送点。站到想去的位置，点「+ 记录当前位置」。");
+            return;
+        }
+
+        int remove = -1;
+        for (int i = 0; i < points.Count; i++)
+        {
+            var p = points[i];
+            ImGui.PushID("tp" + i);
+            if (ImGui.Button("传送", new Vector2(52f, 0f))) OnTeleport?.Invoke(new Vector3(p.X, p.Y, p.Z));
+            ImGui.SameLine(0f, 8f);
+            float nameW = ImGui.GetContentRegionAvail().X - PanelPad - ImGui.GetFrameHeight() - 8f;
+            if (renamingTp == i)
+            {
+                ImGui.SetNextItemWidth(nameW);
+                if (ImGui.IsWindowAppearing() || !ImGui.IsAnyItemActive()) ImGui.SetKeyboardFocusHere();
+                bool done = ImGui.InputText("##rename", ref renameTpBuf, 32, ImGuiInputTextFlags.EnterReturnsTrue);
+                if (done || ImGui.IsItemDeactivated())
+                {
+                    if (renameTpBuf.Trim().Length > 0) { p.Name = renameTpBuf.Trim(); config.Save(); }
+                    renamingTp = -1;
+                }
+            }
+            else
+            {
+                ImGui.AlignTextToFramePadding();
+                ImGui.PushTextWrapPos(-1f);
+                ImGui.TextUnformatted(FitText(p.Name, nameW));
+                ImGui.PopTextWrapPos();
+                if (ImGui.IsItemHovered())
+                {
+                    ImGui.SetTooltip(p.X.ToString("F1") + ", " + p.Y.ToString("F1") + ", " + p.Z.ToString("F1") + "\n双击改名");
+                    if (ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left)) { renamingTp = i; renameTpBuf = p.Name; }
+                }
+            }
+            // Delete button pinned to the right edge whatever the name's width.
+            ImGui.SameLine(ImGui.GetContentRegionMax().X - PanelPad - ImGui.GetFrameHeight());
+            if (ImGuiComponents.IconButton("##deltp", FontAwesomeIcon.Times, new Vector2(ImGui.GetFrameHeight(), ImGui.GetFrameHeight()))) remove = i;
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("删除这个传送点");
+            ImGui.PopID();
+        }
+        if (remove >= 0)
+        {
+            points.RemoveAt(remove);
+            if (renamingTp >= points.Count) renamingTp = -1;
+            if (points.Count == 0) config.UserTeleportPoints.Remove(key);
+            config.Save();
+        }
     }
 
     // Participants table (shared by host & guest). Host sees per-peer right-click actions; guest sees just the roster.
@@ -3493,7 +3599,7 @@ ImGui.Spacing();
         var parts = SessionParticipants?.Invoke() ?? new List<ParticipantRow>();
         int cap = relay.RoomCap;   // relay-authoritative; 0 = don't show a ceiling
         string occ = cap > 0 ? parts.Count + "/" + cap : parts.Count.ToString();
-        if (!ImGui.CollapsingHeader("成员（" + occ + " 在会话中）", ImGuiTreeNodeFlags.DefaultOpen))
+        if (!ImGui.CollapsingHeader("成员（" + occ + " 在会话中）###members", ImGuiTreeNodeFlags.DefaultOpen))
             return;
         var tableH = config.DashParticipantsHeight;
         var pflags = ImGuiTableFlags.RowBg | ImGuiTableFlags.Borders | ImGuiTableFlags.ScrollY
@@ -4138,6 +4244,7 @@ ImGui.Spacing();
                 CmdRow("/hms status", "输出会话 / 连接状态（无需会话）");
                 CmdRow("/hms maps", "打开 HMapSync 窗口的地图页（无需会话）");
                 CmdRow("/hms memo", "记录当前地图的出生点");
+                CmdRow("/hms spawn", "回到当前地图的出生点");
                 CmdRow("/hms here", "输出当前位置和地图");
 
                 ImGui.Spacing();
@@ -4164,7 +4271,7 @@ ImGui.Spacing();
                 ImGui.Spacing();
                 ImGui.TextDisabled("移动");
                 CmdRow("/hms fly", "切换飞行（需已加载地图 / 过场或调试模式）");
-                CmdRow("/hms noclip", "切换穿墙");
+                CmdRow("/hms noclip", "切换自由飞行（无视所有墙）");
                 CmdRow("/hms carpet", "在无碰撞的表面行走（地毯）");
                 CmdRow("/hms facecamdump", "导出面部镜头 / 头部追踪状态");
 
@@ -4298,9 +4405,36 @@ ImGui.Spacing();
             EndPanel();
         }
 
+        BeginPanel("关于与支持");
+        ImGui.TextDisabled("如果 HMapSync-CN 帮你拍到了喜欢的照片，欢迎在爱发电请作者喝杯咖啡～");
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextColored(HeartColor, "爱发电");
+        ImGui.SameLine();
+        ImGui.TextUnformatted(AfdianUrl);
+        ImGui.SameLine();
+        if (ImGui.SmallButton("打开网页##afdianOpen")) Dalamud.Utility.Util.OpenLink(AfdianUrl);
+        ImGui.SameLine();
+        if (ImGui.SmallButton("复制链接##afdianCopy")) { ImGui.SetClipboardText(AfdianUrl); afdianCopiedAt = DateTime.UtcNow; }
+        if (DateTime.UtcNow - afdianCopiedAt < TimeSpan.FromSeconds(2)) { ImGui.SameLine(); ImGui.TextDisabled("已复制"); }
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextDisabled("插件库");
+        ImGui.SameLine();
+        ImGui.TextUnformatted(PublicRepoUrl);
+        ImGui.SameLine();
+        if (ImGui.SmallButton("打开网页##repoOpen")) Dalamud.Utility.Util.OpenLink(PublicRepoUrl);
+        EndPanel();
+
         EndTabBody();
         ImGui.EndTabItem();
     }
+
+    // 爱发电赞助页（右上角小爱心和设置页「关于与支持」共用）。
+    private const string AfdianUrl = "https://afdian.com/a/sad1010";
+    // 公开插件库（安装地址所在的仓库）。
+    private const string PublicRepoUrl = "https://github.com/SAD777A/1010";
+    // 小爱心的颜色（柔和粉红，与其他插件一致）。
+    private static readonly Vector4 HeartColor = new(0.95f, 0.48f, 0.62f, 1f);
+    private DateTime afdianCopiedAt = DateTime.MinValue;
 
 
     // Tab 2: Zones - territory browser. Two-key classification (ContentType for duties, else TerritoryIntendedUse),

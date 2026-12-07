@@ -118,12 +118,12 @@ public sealed class CutsceneDressingService : IDisposable
     /// <summary>b288: the row armed for the next load (0 = none), so the load path can pick that entry's own spawn.</summary>
     public uint ArmedRow => armedRow;
 
-    /// <summary>The armed dressing's own arrival point, if it has one (big field maps). Read by the load path before
-    /// the zone changes, so it ranks above the map's default spawn.</summary>
-    public bool TryGetArmedSpawn(out Vector3 spawn)
+    /// <summary>A dressing row's own arrival point, if it has one (big field maps); it ranks above the map's default
+    /// spawn. The load path passes the armed row before the zone changes, 「回到出生点」 the active one.</summary>
+    public bool TryGetSpawn(uint row, out Vector3 spawn)
     {
         spawn = default;
-        if (armedRow == 0 || !Catalog.TryGet(armedRow, out var d) || d.Spawn is not { } s) return false;
+        if (row == 0 || !Catalog.TryGet(row, out var d) || d.Spawn is not { } s) return false;
         spawn = s;
         return true;
     }

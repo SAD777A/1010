@@ -7,7 +7,7 @@ namespace HMSync;
 public class HMSyncConfig : IPluginConfiguration
 {
     public int Version { get; set; } = 1;
-    public float NoclipSpeedMultiplier { get; set; } = 1f;   // CN port: 1..NoclipService.MaxSpeedMultiplier
+    public float NoclipSpeedMultiplier { get; set; } = 1f;   // CN port: free-flight speed, × NoclipService.FreeFlyBaseSpeed
     public string RelayUrl { get; set; } = "ws://localhost:9420";
 
     // CN port: create the duty director on load so the map-effect panel can switch arena states. Without it no opening
@@ -353,6 +353,10 @@ public class HMSyncConfig : IPluginConfiguration
     // this dict is only the user's own "Set spawn" captures on a swap stage.
     public Dictionary<string, float[]> UserStageSpawns { get; set; } = new();
 
+    // CN port: user teleport points, several per map. Keyed like the spawns: a swap stage's bg path when one is active
+    // (stages share a donor territory id), otherwise the territory id as a string.
+    public Dictionary<string, List<TeleportPoint>> UserTeleportPoints { get; set; } = new();
+
     // S326m: adjustable heights (px) for the Session-dashboard Maps + Participants tables (drag-handle persisted).
     public float DashMapsHeight { get; set; } = 220f;
     public float DashParticipantsHeight { get; set; } = 180f;
@@ -565,6 +569,14 @@ public class RelayService
 }
 
 // CN port: one saved arena phase (Hyperborea "Phase" equivalent).
+public class TeleportPoint
+{
+    public string Name { get; set; } = "";
+    public float X { get; set; }
+    public float Y { get; set; }
+    public float Z { get; set; }
+}
+
 public class MapPhasePreset
 {
     public string Name { get; set; } = "";

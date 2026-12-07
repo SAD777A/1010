@@ -689,6 +689,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             LivePosition = () => ReadLivePosition(),
             OnTeleport = pos => RunOnMainThread(() => DoTeleport(pos)),
             OnTeleportForward = units => RunOnMainThread(() => DoTeleportForward(units)),
+            OnReturnToSpawn = () => RunOnMainThread(ReturnToSpawn),
             CaptureSpawnFor = terr => CaptureSpawn(terr),
             // CN port: map-effect panel
             GetMapEffectSlots = terr => mapEffects.GetZoneSlots(terr),
@@ -706,6 +707,8 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             CurrentLayoutKey = () => zoneLoad.CurrentLoadedZone == lastKeyZone ? LastLayoutKey : 0,
             LoadGeneration = () => zoneLoad.LoadGeneration,
             InSwapStage = () => zoneLoad.ActiveStageBg != null,
+            CurrentMapKey = () => !zoneLoad.IsZoneLoaded ? null
+                : zoneLoad.ActiveStageBg ?? zoneLoad.CurrentLoadedZone.ToString(),
             LoadLayoutKey = (terr, key) => RunOnMainThread(() => LoadWithLayoutKey(terr, key)),
             // 与原生/显示一致：外来预设或嫁接生效时引擎字节仍是本图原生值，用 GetDisplayWeather 才能让环境天气按钮正确高亮。
             ActiveWeather = () => mapSettings.GetDisplayWeather(),
@@ -1983,6 +1986,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             case "vfxoff": lightsOut.ToggleVfx(); break;
             case "vfxlist": lightsOut.DryRunVfx(); break;
             case "memo": CaptureSpawn(0); break;   // record a spawn point for the current map (== the Set spawn button)
+            case "spawn": ReturnToSpawn(); break;  // teleport back to the current map's spawn (== 「回到出生点」)
             case "dressing":
                 // b260 (Features/CutsceneDressing): no arg = status. 'clear' tears it down; 'reapply' re-places it on the
                 // current map; 'rot <0-2>' (b262) switches the prop Euler convention and re-places (see RotMode).
@@ -2135,6 +2139,19 @@ public sealed class HMSyncPlugin : IDalamudPlugin
                 chat.Print("[HMSync] dropcolliders " + (string.IsNullOrWhiteSpace(arg) ? "(on)" : arg.Trim())
                     + " - check [DROPCOLLIDERS] in /xllog.");
                 break;
+            case "wallprobe":
+            {
+                // CN port: 贴着空气墙时运行，列出射线命中的碰撞体（类型、材质、图层、位置、pcb 路径），用于找出飞行撞到的墙。只读。
+                var lp = objectTable.LocalPlayer;
+                if (lp == null) { chat.Print("[HMSync] No local player."); break; }
+                float dist = float.TryParse(arg, out var wd) && wd > 0 ? wd : 15f;
+                var probe = zoneLoad.ProbeWall(lp.Position, lp.Rotation, dist);
+                log.Information("[HMSync] [WALLPROBE] zone=" + clientState.TerritoryType + " loaded=" + zoneLoad.CurrentLoadedZone
+                    + " pos=" + lp.Position.ToString("F1") + " rot=" + lp.Rotation.ToString("F2"));
+                foreach (var l in probe) log.Information("[HMSync] [WALLPROBE] " + l);
+                chat.Print("[HMSync] wallprobe: " + probe.Count + " 条命中，详情见 /xllog [WALLPROBE]。");
+                break;
+            }
             case "setweather":
                 // UNIFIED weather lever (/hms setweather <id>): the SINGLE user-facing verb. The user doesn't care
                 // whether the id is native to this zone or a foreign cram — SetWeatherUnified routes it: in-bank ids
@@ -2829,15 +2846,28 @@ public sealed class HMSyncPlugin : IDalamudPlugin
     private unsafe bool EngageSyntheticSession()
     {
         if (packetFilter.IsActive) return true;   // already synthetic - don't re-engage on a subsequent load
+        // 节日活动区域不能作为起点：结束会话时要在本地重新加载起点区域，活动区域重载会在场景创建里崩溃
+        // （区域 1265 朱诺下层，IntendedUse 32，0xC0000005）。只拦首次进入，会话中换图不受影响。
+        uint originUse = ResolveIntendedUse(clientState.TerritoryType);
+        if (SeasonalIntendedUses.Contains(originUse))
+        {
+            AbortPendingLoad();
+            chat.PrintError("[HMSync] 当前在节日活动区域，退出时无法安全返回原地，可能导致游戏崩溃。请先离开活动区域再加载地图。");
+            chat.Print("[HMSync] 建议在房屋、旅馆或军营里使用 HMS。");
+            return false;
+        }
         // v0.7.461 (P1, Codex QA): gate on CanEnable (all critical hooks created AND heartbeat resolved), not just
         // HeartbeatResolved. A patch that broke only the send-packet sig would pass the old heartbeat-only check and
         // engage the session with outbound traffic UNFILTERED to the live server. CanEnable closes that exposure.
         if (!packetFilter.CanEnable)
         {
+            AbortPendingLoad();
             chat.Print("[HMSync] Cannot start the private session: a game patch changed a packet signature.");
             chat.Print("[HMSync] Loading now would expose you to the real server. This needs a plugin update to fix the signature.");
             return false;
         }
+        if (!RecommendedOriginUses.Contains(originUse))
+            chat.Print("[HMSync] 提示：建议在房屋、旅馆或军营里使用，结束时返回原地更稳定。");
         ClearTargetsOnStart();   // S327f: prevent focus-target interaction softlock behind the filter
         // b327/b329: 锁死心跳包里的坐标为起跳原点，避免虚拟地图坐标上报服务器
         {
@@ -2903,6 +2933,33 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         return true;
     }
 
+    // 节日活动区域的 TerritoryIntendedUse：Seasonal / SeasonalInstancedArea / Seasonal2 / Seasonal3。
+    private static readonly HashSet<uint> SeasonalIntendedUses = new() { 32, 34, 40, 63 };
+    // 推荐的起点：旅馆 (2)、房屋室外 / 室内 (13 / 14)、军营 (30)。
+    private static readonly HashSet<uint> RecommendedOriginUses = new() { 2, 13, 14, 30 };
+
+    // TerritoryType → TerritoryIntendedUse.RowId；查不到时返回 uint.MaxValue，不会误判成任何类型。
+    private uint ResolveIntendedUse(uint territoryId)
+    {
+        try
+        {
+            var row = dataManager.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>()?.GetRowOrDefault(territoryId);
+            return row != null ? row.Value.TerritoryIntendedUse.RowId : uint.MaxValue;
+        }
+        catch { return uint.MaxValue; }
+    }
+
+    // 首次进入被拒时，撤掉调用方已经布置好的换图状态，避免下一次真实的区域切换被换成过场舞台或读到 8.0 资源。
+    private void AbortPendingLoad()
+    {
+        zoneLoad.PendingStageBg = null;
+        zoneLoad.PendingStageKey = null;
+        zoneLoad.ActiveStageBg = null;
+        pendingEx6Load = false;
+        pendingAutoCarpetForEx6 = false;
+        pendingBookmark = null;
+    }
+
     // v0.7.348: extract the short stage tag from a cutscene bg path - "ffxiv/ocn_o1/evt/o1e1/level/o1e1" → "o1e1"
     // (the last '/'-segment). Used to label a cutscene load by its stage tag instead of the donor territory id.
     private static string StageTagFromBg(string bg)
@@ -2943,40 +3000,8 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         // the stage name when this is a swap load; fall back to the territory name for a plain zone load.
         var zoneName = (stageBg != null ? cutscene.GetStageName(stageBg) : null) ?? zoneLoad.GetZoneName(territoryId);
 
-        // Spawn resolution. Order of preference:
-        //   swap stage  : user-captured-for-this-bg  →  baked curated stage spawn  →  ResolveSpawnPoint(donor) fallback
-        //   plain load  : user-captured-for-territory →  ResolveSpawnPoint(territoryId)   (unchanged S326m behaviour)
-        // The user spawn stores facing at [3] (carried through so you spawn oriented the way you set it).
-        System.Numerics.Vector3 spawn;
-        float? spawnFacing = null;
-        if (stageBg != null)
-        {
-            if (config.UserStageSpawns.TryGetValue(stageBg, out var uss) && uss.Length >= 3)
-            {
-                spawn = new System.Numerics.Vector3(uss[0], uss[1], uss[2]);
-                if (uss.Length >= 4) spawnFacing = uss[3];
-            }
-            else if (cutscene.TryGetCuratedStageSpawn(stageBg, out var curatedStage, out var curatedFacing, dressing.ArmedRow))
-            {
-                spawn = curatedStage;
-                if (curatedFacing.HasValue) spawnFacing = curatedFacing;
-            }
-            else if (dressing.TryGetArmedSpawn(out var stageDressingSpawn))
-                spawn = stageDressingSpawn;   // b263: a dressed swap stage with no calibrated spawn arrives at its props
-            else
-            {
-                spawn = zoneLoad.ResolveSpawnPoint(territoryId);
-            }
-        }
-        else if (dressing.TryGetArmedSpawn(out var dressingSpawn))
-            spawn = dressingSpawn;   // b262: a dressing on a big field map (Black Rose over Mor Dhona) arrives at its scene, not the map's default
-        else if (config.UserSpawns.TryGetValue(territoryId, out var us) && us.Length >= 3)
-        {
-            spawn = new System.Numerics.Vector3(us[0], us[1], us[2]);
-            if (us.Length >= 4) spawnFacing = us[3];
-        }
-        else
-            spawn = zoneLoad.ResolveSpawnPoint(territoryId);
+        // Spawn resolution (shared with 「回到出生点」, see ResolveSessionSpawn). The dressing armed for this load counts.
+        var spawn = ResolveSessionSpawn(territoryId, stageBg, dressing.ArmedRow, out var spawnFacing);
 
         // v0.7.348: for a cutscene swap stage the parenthetical should read the STAGE tag (e.g. "o1e1"), not the donor
         // territory id (999). Derive the tag from the stage bg's last path segment; fall back to the territory id for a
@@ -3328,9 +3353,9 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         }
         noclip.ToggleNoclip();
         if (noclip.NoclipActive)
-            chat.Print("[HMSync] Noclip ON.");
+            chat.Print("[HMSync] 自由飞行已开启：WASD 按镜头方向移动，空格上升，Shift 下降，可穿过所有墙。");
         else
-            chat.Print("[HMSync] Noclip OFF");
+            chat.Print("[HMSync] 自由飞行已关闭。");
     }
 
     // /hms pktcap [opcodes] - toggle inbound-packet capture. With no arg, toggles logging ALL inbound packets (firehose;
@@ -3957,9 +3982,58 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         if (player == null) return;
         var go = (FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)player.Address;
         go->SetPosition(pos.X, pos.Y, pos.Z);          // immediate...
+        noclip.Reanchor(pos);                          // free flight continues from the new spot
         if (facing.HasValue && float.IsFinite(facing.Value)) go->SetRotation(facing.Value);
         teleportHoldTarget = pos; teleportHoldFrames = 12;   // ...and hold, so the engine doesn't re-ground/revert it
         teleportHoldRotation = facing.HasValue && float.IsFinite(facing.Value) ? facing : null;
+    }
+
+    // Spawn point for a session map, used by the load path and by 「回到出生点」 so both agree. Order of preference:
+    //   swap stage : user-captured-for-this-bg → baked curated stage spawn → dressing spawn → ResolveSpawnPoint(donor)
+    //   plain load : dressing spawn → user-captured-for-territory → ResolveSpawnPoint(territoryId)
+    // dressingRow is the dressing that applies: the ARMED row while loading, the ACTIVE row once the map is up (the
+    // armed row is consumed when the zone changes). The user spawn stores facing at [3].
+    private System.Numerics.Vector3 ResolveSessionSpawn(uint territoryId, string? stageBg, uint dressingRow, out float? facing)
+    {
+        facing = null;
+        if (stageBg != null)
+        {
+            if (config.UserStageSpawns.TryGetValue(stageBg, out var uss) && uss.Length >= 3)
+            {
+                if (uss.Length >= 4) facing = uss[3];
+                return new System.Numerics.Vector3(uss[0], uss[1], uss[2]);
+            }
+            if (cutscene.TryGetCuratedStageSpawn(stageBg, out var curatedStage, out var curatedFacing, dressingRow))
+            {
+                facing = curatedFacing;
+                return curatedStage;
+            }
+            if (dressing.TryGetSpawn(dressingRow, out var stageDressingSpawn))
+                return stageDressingSpawn;   // b263: a dressed swap stage with no calibrated spawn arrives at its props
+            return zoneLoad.ResolveSpawnPoint(territoryId);
+        }
+        if (dressing.TryGetSpawn(dressingRow, out var dressingSpawn))
+            return dressingSpawn;   // b262: a dressing on a big field map (Black Rose over Mor Dhona) arrives at its scene, not the map's default
+        if (config.UserSpawns.TryGetValue(territoryId, out var us) && us.Length >= 3)
+        {
+            if (us.Length >= 4) facing = us[3];
+            return new System.Numerics.Vector3(us[0], us[1], us[2]);
+        }
+        return zoneLoad.ResolveSpawnPoint(territoryId);
+    }
+
+    // 「回到出生点」/ `/hms spawn`: teleport to where this map would put you on a fresh load (custom spawn if set,
+    // otherwise the default), with its facing. Goes through DoTeleport, so free flight continues from there.
+    private void ReturnToSpawn()
+    {
+        if (!zoneLoad.IsZoneLoaded || zoneLoad.IsTransitioning)
+        {
+            chat.Print("[HMSync] 加载地图后才能回到出生点。");
+            return;
+        }
+        var spawn = ResolveSessionSpawn(zoneLoad.CurrentLoadedZone, zoneLoad.ActiveStageBg, dressing.ActiveRow, out var facing);
+        DoTeleport(spawn, facing);
+        chat.Print("[HMSync] 已回到出生点。");
     }
 
     // Teleport the local player N units along their current facing (the "Teleport forward" button). Reads the live

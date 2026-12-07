@@ -5,6 +5,23 @@ All notable changes to HMapSync (HMS) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0.0] - 2026-12-08 (HMapSync-CN, in development)
+
+### Fixed
+
+- **Loading a map from a seasonal event zone could crash the game on the way back.** Ending a session reloads the zone you started from locally, and a seasonal event zone (zone 1265, IntendedUse 32) crashed inside scene creation on that reload. Starting a session from a seasonal zone (IntendedUse 32 / 34 / 40 / 63) is now refused before anything is loaded, with a message asking you to leave the event zone first; any stage, 8.0 or bookmark load the caller had queued is cleared so the next real zone change stays normal. Map hops inside a session are unaffected.
+
+- **The scene layer list folded itself up after hiding a layer.** Its header label carries the hidden count and used `##`, so the whole label was part of the ImGui id and a new count looked like a new header; it now uses `###`. The session member header had the same problem.
+
+### Added
+
+- **Free flight (自由飞行) replaces noclip (穿墙).** The plugin now owns the character's position: eased acceleration and braking, frame-rate independent speed (1x ≈ 15 yalms/s, slider 0.2x–6x; above 1x only on an HMS-loaded map), camera-relative WASD that follows the camera pitch past a small dead zone, Space up / Shift down, and hovering in place when you stop. It ignores every wall, invisible boundary and ceiling. The game's own move input is read through the RMIWalk / RMIFly hooks (key binds, legacy mode and gamepads work) and zeroed while free flight is on, so the game no longer fights the position (the old noclip stuttered and sank). The character turns to the camera heading and plays run / walk-back / strafe, mount run or mount flight clips while moving. Falls back to raw WASD keys if the hooks cannot be resolved. The game still applies its fall step after the plugin's per-frame write (Dalamud's Update runs before the game tick), so the step is measured each frame and pre-compensated; downward drift no longer re-anchors the flight (that was the occasional drop), the idle clip is pinned while hovering so a stop no longer shows the falling pose, and the teleport buttons move the flight anchor with them.
+- **Custom teleport points per map.** The 「出生点与传送点」 panel can save any number of named points for the current map (「+ 记录当前位置」, default name 传送点 N); each row teleports on click, renames on double-click and deletes with ×. Points are stored per map key (stage or zone) in `UserTeleportPoints`.
+- **Return to spawn (「回到出生点」, `/hms spawn`).** Teleports to where the current map would put you on a fresh load: the custom spawn if one is set, otherwise the default (curated stage spawn, dressing spawn or the map's own), with its facing. The load path and this button now share one spawn resolver, so they cannot drift apart; free flight continues from the spawn.
+- **Sponsor link.** A small heart next to the minimise button and an 「关于与支持」 panel at the bottom of the settings tab open the Afdian page; the panel also links the public plugin repository.
+- **`/hms wallprobe [distance]`.** Casts rays from the character (eight directions plus up, three filter variants) and writes every collider it hits to the log under [WALLPROBE]: type, materials, layer mask, position and pcb path. Used to identify the invisible walls flight runs into on field maps.
+- **Starting-place reminder.** The session panel and the chat now recommend starting from a house, an inn room or Grand Company barracks; the chat reminder appears once when a session starts anywhere else.
+
 ## [1.2.5.0] - 2026-12-07 (HMapSync-CN, in development)
 
 ### Fixed
