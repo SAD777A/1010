@@ -5282,7 +5282,8 @@ ImGui.Spacing();
         int readyCount = loader?.CountReadyStages() ?? 0;
         bool ready = loader is { HooksReady: true, Ex6FileCount: > 0 };
         string status = scanning ? "正在扫描 8.0 资产目录…"
-            : ready ? "已索引 " + loader!.Ex6FileCount + " 个 ex6 文件 / " + loader.BgCommonFileCount + " 个公共资源 · "
+            : ready ? "已索引 " + loader!.Ex6FileCount + " 个 ex6 文件 / " + loader.BgCommonFileCount + " 个公共资源（"
+                      + loader.NewBgCommonFileCount + " 个为 8.0 新增）· "
                       + readyCount + "/" + total + " 张 8.0 地图就绪 · 已重定向 " + loader.RedirectHitCount + " 次"
             : "未就绪：请指定 8.0 资源目录，或把资产包放进 Penumbra 的 Mod 目录后点「自动探测」";
         var statusCol = !scanning && ready && readyCount > 0 ? okCol : warnCol;
@@ -5294,7 +5295,7 @@ ImGui.Spacing();
 
         if (loader is { HooksReady: false }) ImGui.TextColored(errCol, loader.HooksError);
         if (loader is { SkippedLongPathCount: > 0 })
-            ImGui.TextColored(warnCol, loader.SkippedLongPathCount + " 个文件路径过长（超过 255 字符）已跳过，建议把资产放到短路径，如 D:\\FF14_80。");
+            ImGui.TextColored(warnCol, loader.SkippedLongPathCount + " 个文件路径过长（超过 255 字符）已跳过，建议把资产放到短路径，如 D:\\FF14Assets。");
 
         ex6PathEdit ??= config.Ex6AssetsPath;
         ImGui.AlignTextToFramePadding();
@@ -5322,12 +5323,14 @@ ImGui.Spacing();
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("按已保存的设置重新扫描。");
 
         bool bgCommon = config.Ex6RedirectBgCommon;
-        if (ImGui.Checkbox("仅在 8.0 地图内挂载 8.0 公共资源（bgcommon）##ex6bgcommon", ref bgCommon))
+        if (ImGui.Checkbox("8.0 地图内也替换客户端已有的公共资源（bgcommon）##ex6bgcommon", ref bgCommon))
         {
             config.Ex6RedirectBgCommon = bgCommon;
             config.Save();
         }
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("关闭后任何地图都不挂载 8.0 公共资源。开启时离开 8.0 地图即停止。");
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("8.0 新增的公共资源（环境、部件等，客户端里没有）在 8.0 地图内总是挂载，缺了会崩溃。\n"
+                + "此项只决定是否用资源包里的版本替换客户端已有的同名文件。离开 8.0 地图即停止，其他地图不受影响。");
         if (ImGui.Checkbox("跳过检测强制加载（调试）##ex6force", ref force)) { config.AllowUnmountedEx6Load = force; config.Save(); }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("资源未就绪时仍尝试加载，可能进入黑屏虚空，仅用于排错。");
 

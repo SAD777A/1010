@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.Json;
 
 namespace HMSync.Services;
 
@@ -173,13 +175,106 @@ public static class EarlyAccessEx6
     }
 
     /// <summary>
-    /// 已规范化的游戏路径是否应改读散装文件。<c>bg/ex6/</c> 在 7.x 客户端里不存在，始终重定向；
-    /// <c>bgcommon/</c> 与老地图共用，只在 8.0 地图内且开关打开时重定向。
+    /// 已规范化的游戏路径是否应改读散装文件。<c>bg/ex6/</c> 在 7.x 客户端里不存在，始终重定向。
+    /// <c>bgcommon/</c> 与老地图共用，只在 8.0 地图内重定向：客户端里没有的（<paramref name="missingFromGame"/>，
+    /// 8.0 新增的环境、部件等）总是重定向，缺了它们游戏会崩溃；客户端已有的同名文件只在开关打开时替换。
     /// </summary>
-    public static bool ShouldRedirect(string normalizedGamePath, bool inEx6Stage, bool redirectBgCommon)
+    public static bool ShouldRedirect(string normalizedGamePath, bool inEx6Stage, bool redirectBgCommon, bool missingFromGame = false)
     {
         if (normalizedGamePath.StartsWith("bg/ex6/", StringComparison.Ordinal)) return true;
-        return inEx6Stage && redirectBgCommon && normalizedGamePath.StartsWith("bgcommon/", StringComparison.Ordinal);
+        return inEx6Stage && (redirectBgCommon || missingFromGame)
+            && normalizedGamePath.StartsWith("bgcommon/", StringComparison.Ordinal);
+    }
+
+    /// <summary>客户端自带的空草地分区（0 种草、0 个分区，124 字节），7.0 起国服 / 国际服都有。</summary>
+    public const string EmptyGrassZoneGamePath = "bg/ex5/02_ykt_y6/dun/y6d1/grass/grass_zone_data.gzd";
+
+    /// <summary>
+    /// 资产包里缺的 <c>bg/ex6/</c> 文件改读哪个客户端游戏路径；不是 <c>bg/ex6/</c> 时返回 null。
+    /// 7.x 客户端没有 ex6 的 SqPack，这类请求原样放行会去开 <c>sqpack/ex6/020601.win32.index</c>，失败即弹 20601 退出。
+    /// 野外图的 <c>grass/grass_zone_data.gzd</c>（Evercold 只导出了草贴图）换成客户端的空分区（不长草）；
+    /// 其余换到 ex5 下不存在的同名路径，游戏按普通的“文件不存在”处理，只是这一项加载失败。
+    /// </summary>
+    public static string? MissingFileSubstitute(string normalizedGamePath)
+    {
+        if (!normalizedGamePath.StartsWith("bg/ex6/", StringComparison.Ordinal)) return null;
+        if (normalizedGamePath.EndsWith("/grass/grass_zone_data.gzd", StringComparison.Ordinal)) return EmptyGrassZoneGamePath;
+        return "bg/ex5/" + normalizedGamePath["bg/ex6/".Length..];
+    }
+
+    /// <summary>
+    /// 按游戏路径改写资源分类 ID 的扩展号（第 4 字节）。<c>bg/exN/</c> 为 N，<c>bg/ffxiv/</c> 等其余路径为 0。
+    /// 只改路径不改分类时，读取仍按原扩展号找 SqPack。
+    /// </summary>
+    public static uint WithExpansionOf(uint categoryId, string normalizedGamePath)
+    {
+        uint expansion = 0;
+        if (normalizedGamePath.Length > 6 && normalizedGamePath.StartsWith("bg/ex", StringComparison.Ordinal)
+            && char.IsAsciiDigit(normalizedGamePath[5]) && normalizedGamePath[6] == '/')
+            expansion = (uint)(normalizedGamePath[5] - '0');
+        return (categoryId & 0x00FFFFFFu) | (expansion << 24);
+    }
+
+    /// <summary>
+    /// 从 Penumbra Mod 描述（新格式 <c>meta.json</c> 的 DefaultData / Groups，旧格式 <c>default_mod.json</c> 与
+    /// <c>group_*.json</c>）收集“游戏路径 → Mod 内相对路径”映射，所有分组选项都计入，后出现的覆盖先出现的。
+    /// 只保留 <c>bg/ex6/</c> 与 <c>bgcommon/</c>。返回已规范化的游戏路径；一条映射都没有时返回空字典。
+    /// </summary>
+    public static Dictionary<string, string> CollectPenumbraFileMap(IEnumerable<string> jsonTexts)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        var options = new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip };
+        foreach (var text in jsonTexts)
+        {
+            using var doc = JsonDocument.Parse(text, options);
+            CollectFiles(doc.RootElement, map);
+        }
+        return map;
+    }
+
+    private static void CollectFiles(JsonElement node, Dictionary<string, string> map)
+    {
+        if (node.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in node.EnumerateArray()) CollectFiles(item, map);
+            return;
+        }
+        if (node.ValueKind != JsonValueKind.Object) return;
+
+        foreach (var prop in node.EnumerateObject())
+        {
+            if (prop.NameEquals("Files") && prop.Value.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var file in prop.Value.EnumerateObject())
+                {
+                    if (file.Value.ValueKind != JsonValueKind.String) continue;
+                    var gamePath = NormalizeGamePath(file.Name);
+                    if (!gamePath.StartsWith("bg/ex6/", StringComparison.Ordinal)
+                        && !gamePath.StartsWith("bgcommon/", StringComparison.Ordinal)) continue;
+                    var relative = file.Value.GetString();
+                    if (!string.IsNullOrWhiteSpace(relative)) map[gamePath] = relative.Replace('\\', '/');
+                }
+            }
+            else
+            {
+                CollectFiles(prop.Value, map);
+            }
+        }
+    }
+
+    /// <summary>Mod 根目录下的 Penumbra 描述文件：meta.json、default_mod.json、group_*.json（按文件名排序）。</summary>
+    public static List<string> FindPenumbraDescriptorFiles(string modRoot)
+    {
+        var list = new List<string>();
+        foreach (var name in new[] { "meta.json", "default_mod.json" })
+        {
+            var path = Path.Combine(modRoot, name);
+            if (File.Exists(path)) list.Add(path);
+        }
+        var groups = Directory.GetFiles(modRoot, "group_*.json");
+        Array.Sort(groups, StringComparer.OrdinalIgnoreCase);
+        list.AddRange(groups);
+        return list;
     }
 
     /// <summary>游戏 SeFileDescriptor 里的路径缓冲固定为 260 字符，超长路径不能交给游戏。</summary>
@@ -224,5 +319,19 @@ public static class EarlyAccessEx6
             crc = UpdateCrc(crc, Encoding.ASCII.GetBytes(suffix));
         }
         return unchecked((int)crc);
+    }
+
+    /// <summary>
+    /// 游戏 CheckFileState 使用的 CRC64：高 32 位是最后一个 / 之前部分的 CRC32，低 32 位是文件名的 CRC32。
+    /// <paramref name="utf8LowerPath"/> 须为小写、/ 分隔，不含结尾的 NUL 字节。
+    /// </summary>
+    public static ulong ComputeFileCrc64(ReadOnlySpan<byte> utf8LowerPath)
+    {
+        if (utf8LowerPath.IsEmpty) return 0;
+        int slash = utf8LowerPath.LastIndexOf((byte)'/');
+        if (slash < 0) return UpdateCrc(0xFFFFFFFFu, utf8LowerPath);
+        ulong folder = UpdateCrc(0xFFFFFFFFu, utf8LowerPath[..slash]);
+        ulong file = UpdateCrc(0xFFFFFFFFu, utf8LowerPath[(slash + 1)..]);
+        return (folder << 32) | file;
     }
 }

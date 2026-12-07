@@ -229,6 +229,54 @@ public class EarlyAccessEx6Tests
     public void ShouldRedirect_Ex6AlwaysBgCommonOnlyInsideEx6(string path, bool inStage, bool bgCommon, bool expected)
         => Assert.Equal(expected, EarlyAccessEx6.ShouldRedirect(path, inStage, bgCommon));
 
+    // 客户端里没有的 bgcommon 文件（8.0 新增的环境等）在 8.0 地图内不看开关，缺了会崩溃。
+    [Theory]
+    [InlineData("bgcommon/env/global/a.envb", true, false, true)]
+    [InlineData("bgcommon/env/global/a.envb", false, false, false)]
+    [InlineData("bgcommon/env/global/a.envb", false, true, false)]
+    [InlineData("bg/ffxiv/a.lvb", true, false, false)]
+    public void ShouldRedirect_MissingBgCommonIgnoresToggle(string path, bool inStage, bool bgCommon, bool expected)
+        => Assert.Equal(expected, EarlyAccessEx6.ShouldRedirect(path, inStage, bgCommon, missingFromGame: true));
+
+    // Penumbra 新格式：DefaultData 与各分组选项的 Files 都计入，后出现的覆盖先出现的；替代项保留映射目标。
+    [Fact]
+    public void CollectPenumbraFileMap_ReadsMetaV4DefaultAndGroups()
+    {
+        const string meta = """
+            {
+              "FileVersion": 4,
+              "DefaultData": { "Files": {
+                "bg/ex6/01_vsl_v7/twn/v7t1/level/v7t1.lvb": "files\\bg\\ex6\\01_vsl_v7\\twn\\v7t1\\level\\v7t1.lvb",
+                "bgcommon/env/local/a_indr02.envb": "files\\bgcommon\\env\\global\\a.envb",
+                "chara/human/c0101/x.mdl": "files\\chara\\x.mdl"
+              }, "FileSwaps": {}, "Manipulations": [] },
+              "Groups": [ { "Name": "公共资源", "Options": [ { "Name": "启用", "Files": {
+                "BGCommon/Env/Local/A_INDR02.envb": "files/bgcommon/env/local/a_indr02.envb"
+              } } ] } ]
+            }
+            """;
+        var map = EarlyAccessEx6.CollectPenumbraFileMap(new[] { meta });
+        Assert.Equal(2, map.Count);
+        Assert.Equal("files/bg/ex6/01_vsl_v7/twn/v7t1/level/v7t1.lvb", map["bg/ex6/01_vsl_v7/twn/v7t1/level/v7t1.lvb"]);
+        Assert.Equal("files/bgcommon/env/local/a_indr02.envb", map["bgcommon/env/local/a_indr02.envb"]);
+    }
+
+    // Penumbra 旧格式：meta.json 无 Files，映射在 default_mod.json 与 group_*.json；按传入顺序覆盖。
+    [Fact]
+    public void CollectPenumbraFileMap_ReadsLegacyDefaultModAndGroupFiles()
+    {
+        const string metaV3 = """{ "FileVersion": 3, "Name": "x" }""";
+        const string defaultMod = """{ "Version": 0, "Files": { "bg/ex6/a.mdl": "files\\bg\\ex6\\a.mdl" }, "FileSwaps": {} }""";
+        const string group = """{ "Name": "g", "Options": [ { "Name": "o", "Files": { "bg/ex6/a.mdl": "files\\bg\\ex6\\b.mdl" } } ] }""";
+        var map = EarlyAccessEx6.CollectPenumbraFileMap(new[] { metaV3, defaultMod, group });
+        Assert.Single(map);
+        Assert.Equal("files/bg/ex6/b.mdl", map["bg/ex6/a.mdl"]);
+    }
+
+    [Fact]
+    public void CollectPenumbraFileMap_NoFilesYieldsEmpty()
+        => Assert.Empty(EarlyAccessEx6.CollectPenumbraFileMap(new[] { """{ "FileVersion": 3 }""" }));
+
     [Theory]
     [InlineData(0, false)]
     [InlineData(1, true)]
@@ -248,7 +296,7 @@ public class EarlyAccessEx6Tests
     [InlineData("a")]
     [InlineData("123456789")]
     [InlineData("bg/ex6/01_vsl_v7/twn/v7t1/level/v7t1.lvb")]
-    [InlineData("d:/ff14_80/资产/bgcommon/a b.sgb")]
+    [InlineData("d:/ffxiv-assets/资产/bgcommon/a b.sgb")]
     public void ComputeResourceHash_MatchesLumina(string path)
     {
         var bytes = Encoding.UTF8.GetBytes(path);
@@ -289,6 +337,44 @@ public class EarlyAccessEx6Tests
         var path = Encoding.UTF8.GetBytes("bg/ex6/a.tex");
         Assert.Equal(EarlyAccessEx6.ComputeResourceHash(path, 0, 0), EarlyAccessEx6.ComputeResourceHash(path, 128, 0));
     }
+
+    // ── ComputeFileCrc64 ─────────────────────────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData("d:/ffxiv-assets/evercold/files/bg/ex6/02_qts_q7/fld/q7f2/bgplate/0000.mdl")]
+    [InlineData("bg/ex6/a.tex")]
+    [InlineData("/a.tex")]
+    public void ComputeFileCrc64_FolderHighFileLow(string path)
+    {
+        int slash = path.LastIndexOf('/');
+        ulong folder = Lumina.Misc.Crc32.Get(Encoding.UTF8.GetBytes(path[..slash]));
+        ulong file = Lumina.Misc.Crc32.Get(Encoding.UTF8.GetBytes(path[(slash + 1)..]));
+        Assert.Equal((folder << 32) | file, EarlyAccessEx6.ComputeFileCrc64(Encoding.UTF8.GetBytes(path)));
+    }
+
+    [Fact]
+    public void ComputeFileCrc64_NoSlashUsesWholeNameAndEmptyIsZero()
+    {
+        Assert.Equal((ulong)Lumina.Misc.Crc32.Get(Encoding.UTF8.GetBytes("a.mdl")),
+            EarlyAccessEx6.ComputeFileCrc64(Encoding.UTF8.GetBytes("a.mdl")));
+        Assert.Equal(0ul, EarlyAccessEx6.ComputeFileCrc64(ReadOnlySpan<byte>.Empty));
+    }
+
+    [Theory]
+    [InlineData("bg/ex6/01_vsl_v7/fld/v7f1/grass/grass_zone_data.gzd", EarlyAccessEx6.EmptyGrassZoneGamePath)]
+    [InlineData("bg/ex6/02_qts_q7/fld/q7f2/grass/grass_zone_data.gzd", EarlyAccessEx6.EmptyGrassZoneGamePath)]
+    [InlineData("bg/ex6/01_vsl_v7/fld/v7f1/material/v7f1_tz_004b.mtrl", "bg/ex5/01_vsl_v7/fld/v7f1/material/v7f1_tz_004b.mtrl")]
+    [InlineData("bg/ex5/02_ykt_y6/fld/y6f1/grass/grass_zone_data.gzd", null)]
+    [InlineData("bgcommon/world/aet/016/bgparts/w_aet_016_01e.mdl", null)]
+    public void MissingFileSubstitute_OnlyEx6(string gamePath, string? expected)
+        => Assert.Equal(expected, EarlyAccessEx6.MissingFileSubstitute(gamePath));
+
+    [Theory]
+    [InlineData(0x06000002u, "bg/ex5/02_ykt_y6/dun/y6d1/grass/grass_zone_data.gzd", 0x05000002u)]
+    [InlineData(0x06000002u, "bg/ffxiv/sea_s1/fld/s1f1/level/s1f1.lvb", 0x00000002u)]
+    [InlineData(0x06AB0002u, "bg/ex1/01_roc_r2/fld/r2f1/x.gzd", 0x01AB0002u)]
+    public void WithExpansionOf_ReplacesTopByteOnly(uint category, string path, uint expected)
+        => Assert.Equal(expected, EarlyAccessEx6.WithExpansionOf(category, path));
 
     // ── ResolveAssetsRoot / FindAssetsRootUnderParent ────────────────────────────────────────
 

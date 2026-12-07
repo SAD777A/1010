@@ -5,6 +5,20 @@ All notable changes to HMapSync (HMS) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.4.0] - 2026-12-07 (HMapSync-CN, in development)
+
+### Added
+
+- **Penumbra mod index.** When the asset folder is an extracted Penumbra mod (`files/` next to `meta.json` / `default_mod.json` / `group_*.json`), the index follows the mod's file mappings, including game paths that point at a differently named file; plain folders are still indexed by directory structure.
+
+### Fixed
+
+- **8.0 models, textures and sounds failed to load (`FailureD`), leaving the maps empty.** The client checks `.mdl` / `.tex` / `.scd` against the SqPack index by CRC64 before reading and rejects unknown files. The loader now registers its own files and sends them through the game's local-file loaders (`CheckFileState`, `LoadMdlFileExtern`, `TexHandleOnLoad`, `SoundOnLoad`), the same way Penumbra handles mod files.
+- **Field maps (v7f1 / v7f3 / q7f2) froze on load with error 20601.** Files missing from the asset pack fell through to SqPack, and the client tried to open the nonexistent `sqpack/ex6/020601.win32.index`. Missing `bg/ex6/` files now resolve to client paths, with the expansion byte of the category ID rewritten to match: `grass/grass_zone_data.gzd` (absent from every Evercold release) loads the client's empty grass zone, so these maps have no grass clumps; anything else, such as two v7f3 effects, is skipped as a normal load failure.
+- **Async reads of long asset paths failed.** The read descriptor's path buffer is fixed-size; the loader now writes a pointer marker there and restores the full `\\?\` path in a `CreateFileW` hook.
+- **8.0 files the 7.x client lacks were not redirected with the `bgcommon` toggle off** (e.g. `bgcommon/env/.../ex6_*`). The scan now records which `bgcommon/` files the client lacks, and those are always redirected on an 8.0 stage; the toggle only decides whether to replace files the client already has.
+- The crash at `ffxiv_dx11.exe+735BE3` about a second after loading comes from the asset data, not the loader: type 92 instances in some `vfx.lgb` files overflow the layout pool for type 86. Use an asset pack with those instances removed (Evercold v1.1 or later).
+
 ## [1.2.3.0] - 2026-12-07 (HMapSync-CN, in development)
 
 ### Added

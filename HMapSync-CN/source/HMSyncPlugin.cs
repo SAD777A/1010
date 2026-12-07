@@ -396,7 +396,8 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         penumbraProbe = new PenumbraStageProbe(pluginInterface, log);
         ex6Redirect = new Ex6ResourceRedirectService(hooks, sigScanner, log,
             isEx6Active: () => pendingEx6Load || EarlyAccessEx6.IsEx6StageBg(zoneLoad.ActiveStageBg),
-            redirectBgCommon: () => config.Ex6RedirectBgCommon);
+            redirectBgCommon: () => config.Ex6RedirectBgCommon,
+            gameFileExists: dataManager.FileExists);
         stateCapture.WeaponOverrideSupplier = () => hOutfits.GetWeaponOverride();
         stateApply.ApplyMonikerName = (idx, name, hideFc, hideName, hideTitle, hideStatus, redraw) => moniker.ApplyName(idx, name, hideFc, hideName, hideTitle, hideStatus, redraw);
         moniker.LocalPlayerIndex = () => { var lp = objectTable.LocalPlayer; return lp != null ? (int)lp.ObjectIndex : -1; };
