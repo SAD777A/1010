@@ -5,6 +5,12 @@ All notable changes to HMapSync (HMS) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1.0] - 2026-12-07 (HMapSync-CN, in development)
+
+### Added
+
+- **Complete TEA (The Epic of Alexander, TT 887) phase flow from live ARR replay.** Upgraded TT 887 from SGB heuristics into `FlowPresets` with exact zone-in opening snapshot (`slots 1..7`) and 10 retail-verified phases with native envb weathers (`2 / 105 / 71 / 72 / 108 / 132`), slot states (including arena ring `slot 1`, P3 giant Alexander `slot 3`, P4 judgment colossus `slot 6`, and victory stage with ring & sky gears cleared), and per-phase `boss1..4` layer hiding.
+
 ## [1.2.0.1] - 2026-12-06 (HMapSync-CN, in development)
 
 ### Fixed

@@ -342,30 +342,6 @@ public sealed unsafe class MapEffectService
     {
         [1324] = M11Flow(),
         [1325] = M11Flow(),
-        // 亚历山大绝境战 (d2az, ManagedSG 15). States from the SGBs: p3_bos00 1 on/4 off; ac_alx00 1 off/4 on (inverted);
-        // p4_sky0 / p4_boss0 1 on/4 off/64 fast/256 stop; al_alx00 1 on/4 off. Phase weathers are not captured - use the
-        // panel's environment weathers (2, 71/72 Beyond Time, 105, 108, 132).
-        // All four arenas are always-loaded bg layers stacked on (100,0,100): boss1 = P1 hall, boss2 = P2 gear room,
-        // boss3 = P3 stage, boss4 = P4 stage + sky. The server hides the other phases' layers; a client-side load shows
-        // them all, which buried P3/P4 inside the P1/P2 halls (live-verified: state changes logged, nothing visible).
-        [887] = new[]
-        {
-            new PhaseDef("P1 有生命活水", -1, new(), TeaClosed(), new[] { "boss2", "boss3", "boss4" }),
-            new PhaseDef("P2 正义号 / 狂徒", 0, new(), TeaClosed(), new[] { "boss1", "boss3", "boss4" }),
-            new PhaseDef("P3 亚历山大舞台", 0, new(), new()
-            {
-                ["sgbg_d2az_p3_bos00"] = 1, ["sgbg_d2a0_ac_alx00"] = 4, ["sgbg_d2az_p4_sky0"] = 4,
-                ["sgbg_d2az_p4_boss0"] = 4, ["sgbg_d2az_al_alx00"] = 4,
-            }, new[] { "boss1", "boss2", "boss4" }),
-            new PhaseDef("P3 舞台移动（动画）", 0, new(), new() { ["sgbg_d2az_p3_bos00"] = 32 }, new[] { "boss1", "boss2", "boss4" }),
-            new PhaseDef("P4 完美亚历山大", 0, new(), new()
-            {
-                ["sgbg_d2az_p3_bos00"] = 4, ["sgbg_d2a0_ac_alx00"] = 1, ["sgbg_d2az_p4_sky0"] = 1,
-                ["sgbg_d2az_p4_boss0"] = 1, ["sgbg_d2az_al_alx00"] = 1,
-            }, new[] { "boss1", "boss2", "boss3" }),
-            new PhaseDef("P4 加速", 0, new(), new() { ["sgbg_d2az_p4_sky0"] = 64, ["sgbg_d2az_p4_boss0"] = 64 }, new[] { "boss1", "boss2", "boss3" }),
-            new PhaseDef("P4 停止", 0, new(), new() { ["sgbg_d2az_p4_sky0"] = 256, ["sgbg_d2az_p4_boss0"] = 256 }, new[] { "boss1", "boss2", "boss3" }),
-        },
         // 幻想龙诗绝境战 (r1fz). Only two gimmick families are map effects: the P4 eyes (a2_gimk2 x8: 1 show, 4 hide,
         // 16 action) and P6 Hraesvelgr (e0_hreas01: 1 show, 4 hide). The rest of each phase's look is weather-driven:
         // Oppression 44-47, Dragonstorms 66/67/170, CutScene 59, 105, 146 - pick them in the environment weathers.
@@ -376,12 +352,6 @@ public sealed unsafe class MapEffectService
             new PhaseDef("P4 眼睛动作", 0, new(), new() { ["sgbg_r1fz_a2_gimk2"] = 16 }),
             new PhaseDef("P6 赫拉斯瓦尔格", 0, new(), new() { ["sgbg_r1fz_e0_hreas01"] = 1 }),
         },
-    };
-
-    private static Dictionary<string, ushort> TeaClosed() => new()
-    {
-        ["sgbg_d2az_p3_bos00"] = 4, ["sgbg_d2a0_ac_alx00"] = 1, ["sgbg_d2az_p4_sky0"] = 4,
-        ["sgbg_d2az_p4_boss0"] = 4, ["sgbg_d2az_al_alx00"] = 4,
     };
 
     private static PhaseDef[] M11Flow() => new[]
@@ -406,6 +376,26 @@ public sealed unsafe class MapEffectService
 
     private static readonly Dictionary<uint, (ushort[] Opening, PhaseDef[] Phases)> FlowPresets = new()
     {
+        // 亚历山大绝境战 (TEA, d2az, ContentDirectorManagedSG 15, slots 1..7, slot 0 empty).
+        // 由 2026-11-04 国服通关 ARR 录像完整取证：
+        //   Opening (0x06A): [1]=1(边界环线开), [2]=4(P3舞台关), [3]=1(P3巨像关,反转), [4]=4(P4天空关),
+        //                    [5]=4(P4舞台关), [6]=4(P4终审神像关), [7]=4(转场闪光关)
+        //   4 个场地 bg 图层叠在 (100,0,100)：boss1/boss1_light, boss2/boss2_light, boss3, boss4/boss4_en。
+        //   全部阶段天气都在本图 envb 中（NativeWeather: true 原生写入）：
+        //     2=P1晴朗(0s), 105=P2晴朗(173s), 71=P3时光(331s), 72=P3时停(346s), 108=P4晴朗(627s), 132=P4未来观测(750s/824s)。
+        [887] = (new ushort[] { 0, 1, 4, 1, 4, 4, 4, 4 }, new[]
+        {
+            new PhaseDef("P1 有生命活水", 2, new(), null, new[] { "boss2", "boss3", "boss4" }, NativeWeather: true),
+            new PhaseDef("P2 正义号 / 巡航驱逐者", 105, new(), null, new[] { "boss1", "boss3", "boss4" }, NativeWeather: true),
+            new PhaseDef("P3 亚历山大本体", 71, new() { [2] = 1 }, null, new[] { "boss1", "boss2", "boss4" }, NativeWeather: true),
+            new PhaseDef("P3 时间停止", 72, new() { [1] = 16, [2] = 64 }, null, new[] { "boss1", "boss2", "boss4" }, NativeWeather: true),
+            new PhaseDef("P3 断绝（巨像显现）", 71, new() { [2] = 1, [3] = 4 }, null, new[] { "boss1", "boss2", "boss4" }, NativeWeather: true),
+            new PhaseDef("P4 完美亚历山大", 108, new() { [4] = 1, [5] = 1 }, null, new[] { "boss1", "boss2", "boss3" }, NativeWeather: true),
+            new PhaseDef("P4 未来观测（加速）", 132, new() { [1] = 64, [4] = 64, [5] = 64 }, null, new[] { "boss1", "boss2", "boss3" }, NativeWeather: true),
+            new PhaseDef("P4 静止（拍照）", 108, new() { [1] = 16, [4] = 256, [5] = 256 }, null, new[] { "boss1", "boss2", "boss3" }, NativeWeather: true),
+            new PhaseDef("P4 终审（神像显现）", 108, new() { [4] = 1, [5] = 1, [6] = 1 }, null, new[] { "boss1", "boss2", "boss3" }, NativeWeather: true),
+            new PhaseDef("通关（胜利舞台）", 108, new() { [1] = 4, [5] = 1 }, null, new[] { "boss1", "boss2", "boss3" }, NativeWeather: true),
+        }),
         // 欧米茄绝境验证战 (TOP, 22 slots). P3/P4 not captured by AnoMech.
         [1122] = (Opening((1, 1), (21, 4)), new[]
         {
