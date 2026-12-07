@@ -331,8 +331,12 @@ public class HMSyncConfig : IPluginConfiguration
     public bool FavoriteAutoApplySceneState { get; set; } = true;  // 场景加载完成后自动还原机位、天气、时间与机关
     public List<PhotoBookmark> PhotoBookmarks { get; set; } = new();
 
-    // 8.0 抢先地图：未检测到 Penumbra 挂载时仍允许加载（排错用，默认关闭，避免误进黑屏虚空）。
+    // 8.0 抢先地图：资源未就绪时仍允许加载（排错用，默认关闭，避免误进黑屏虚空）。
     public bool AllowUnmountedEx6Load { get; set; } = false;
+    // 8.0 资产目录（含 bg/ex6 的目录或其上一级）。留空 = 在 Penumbra 的 Mod 根目录下自动探测。
+    public string Ex6AssetsPath { get; set; } = "";
+    // 身处 8.0 地图时，公共资源（bgcommon）也改读 8.0 版本。
+    public bool Ex6RedirectBgCommon { get; set; } = true;
 
     // Say proximity is fixed game behavior, not a preference - no config. The values match the game (see the
     // SayFilterService constants). "Hide non-session say" is likewise always-on: in a session you're isolated, so any

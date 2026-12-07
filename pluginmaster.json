@@ -110,7 +110,7 @@
     "Author": "Enceladeum (HMapSync), modified by 1010",
     "Name": "HMapSync-CN",
     "InternalName": "HMSync",
-    "AssemblyVersion": "1.2.2.0",
+    "AssemblyVersion": "1.2.3.0",
     "Changelog": "1.2.2.0：新增「8.0 抢先」地图页，接入 8.0 (Evercold) 4 张完整新地图（v7t1 新主城、v7f1 新野外 1、v7f3 火山高地、q7f2 极寒雪原），内置 Penumbra 挂载检测与防黑屏拦截、实测落点、进图首帧自动开启浮空地板及 8.0 原生天气列表/默认天气兜底（需配合 Penumbra 默认合集挂载 8.0 资产包）。1.2.1.0：绝亚 10 阶段全流程。1.2.0.1：柔雾玫瑰黑粉皮肤、副本名搜索、拍照收藏夹与天气修复。",
     "Description": "【开发中，未经完整实测】HMapSync（作者 Enceladeum）的修改版：国服适配、柔雾玫瑰黑粉皮肤、独立拍照收藏夹与分享码、场地机关与阶段、布局版本、中文场景名。仅支持国服，不能与原版 HMapSync 同时启用。AGPL-3.0，源码随包发布在同一仓库。",
     "Punchline": "【开发中】自由探索全游戏的地图与场景（国服）",
@@ -128,7 +128,8 @@
     "RepoUrl": "https://github.com/SAD777A/1010/tree/main/HMapSync-CN",
     "DownloadLinkInstall": "https://raw.githubusercontent.com/SAD777A/1010/main/HMapSync-CN/HMSync.zip",
     "DownloadLinkUpdate": "https://raw.githubusercontent.com/SAD777A/1010/main/HMapSync-CN/HMSync.zip",
-    "DownloadLinkTesting": "https://raw.githubusercontent.com/SAD777A/1010/main/HMapSync-CN/HMSync.zip"
+    "DownloadLinkTesting": "https://raw.githubusercontent.com/SAD777A/1010/main/HMapSync-CN/HMSync.zip",
+    "LastUpdate": 1796635487
   },
   {
     "Author": "The Enceladeum, modified by 1010",

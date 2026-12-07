@@ -143,7 +143,7 @@ public sealed class CutsceneStageService : IDisposable
         new("Shaaloani", "ex5/01_xkt_x6/evt/x6e3/level/x6e3", false, "All Aboard", DressingRow: 3346),
     };
 
-    // 8.0 抢先地图（EarlyAccessEx6.Zones）追加在手工整理的舞台之后，需 Penumbra 挂载资产后才能加载。
+    // 8.0 抢先地图（EarlyAccessEx6.Zones）追加在手工整理的舞台之后，需本地资产目录就绪（Ex6ResourceRedirectService）后才能加载。
     // 必须声明在 CuratedStages 之后：静态字段按文本顺序初始化。
     private static readonly Stage[] AllStages = CuratedStages
         .Concat(EarlyAccessEx6.Zones.Select(z => new Stage(z.Name, z.Bg, false,

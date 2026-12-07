@@ -1,3 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.RegularExpressions;
 using HMSync.Services;
 using Xunit;
 
@@ -200,5 +203,185 @@ public class EarlyAccessEx6Tests
             Assert.False(EarlyAccessEx6.IsResolvedToExistingFile(path + ".missing"));
         }
         finally { File.Delete(path); }
+    }
+
+    // ── NormalizeGamePath / ShouldRedirect / IsSafeWindowsPathLength ─────────────────────────
+
+    [Theory]
+    [InlineData("  BG\\EX6\\Foo\\A.LVB  ", "bg/ex6/foo/a.lvb")]
+    [InlineData("//bgcommon/Hou/a.sgb", "bgcommon/hou/a.sgb")]
+    [InlineData("bg/ex6/a.mdl", "bg/ex6/a.mdl")]
+    [InlineData("   ", "")]
+    public void NormalizeGamePath_TrimsSlashesAndLowercases(string raw, string expected)
+        => Assert.Equal(expected, EarlyAccessEx6.NormalizeGamePath(raw));
+
+    [Theory]
+    [InlineData("bg/ex6/a.lvb", false, false, true)]
+    [InlineData("bg/ex6/a.lvb", true, true, true)]
+    [InlineData("bgcommon/a.mdl", true, true, true)]
+    [InlineData("bgcommon/a.mdl", false, true, false)]
+    [InlineData("bgcommon/a.mdl", true, false, false)]
+    [InlineData("bg/ex5/a.lvb", true, true, false)]
+    [InlineData("bg/ex60/a.lvb", true, true, false)]
+    [InlineData("bg/ffxiv/a.lvb", true, true, false)]
+    [InlineData("chara/a.mdl", true, true, false)]
+    [InlineData("", true, true, false)]
+    public void ShouldRedirect_Ex6AlwaysBgCommonOnlyInsideEx6(string path, bool inStage, bool bgCommon, bool expected)
+        => Assert.Equal(expected, EarlyAccessEx6.ShouldRedirect(path, inStage, bgCommon));
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(255, true)]
+    [InlineData(256, false)]
+    [InlineData(300, false)]
+    public void IsSafeWindowsPathLength_Below256(int length, bool expected)
+        => Assert.Equal(expected, EarlyAccessEx6.IsSafeWindowsPathLength(new string('a', length)));
+
+    [Fact]
+    public void IsSafeWindowsPathLength_NullIsUnsafe() => Assert.False(EarlyAccessEx6.IsSafeWindowsPathLength(null));
+
+    // ── ComputeResourceHash ──────────────────────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("a")]
+    [InlineData("123456789")]
+    [InlineData("bg/ex6/01_vsl_v7/twn/v7t1/level/v7t1.lvb")]
+    [InlineData("d:/ff14_80/资产/bgcommon/a b.sgb")]
+    public void ComputeResourceHash_MatchesLumina(string path)
+    {
+        var bytes = Encoding.UTF8.GetBytes(path);
+        Assert.Equal(unchecked((int)Lumina.Misc.Crc32.Get(bytes)), EarlyAccessEx6.ComputeResourceHash(bytes, 0, 0));
+    }
+
+    [Fact]
+    public void ComputeResourceHash_MatchesLuminaForEveryByteValueAndRandomInput()
+    {
+        var random = new Random(80);
+        for (int i = 0; i < 256; i++)
+        {
+            var single = new[] { (byte)i };
+            Assert.Equal(unchecked((int)Lumina.Misc.Crc32.Get(single)), EarlyAccessEx6.ComputeResourceHash(single, 0, 0));
+        }
+        for (int length = 0; length <= 512; length++)
+        {
+            var data = new byte[length];
+            random.NextBytes(data);
+            Assert.Equal(unchecked((int)Lumina.Misc.Crc32.Get(data)), EarlyAccessEx6.ComputeResourceHash(data, 0, 0));
+        }
+    }
+
+    [Theory]
+    [InlineData(0u, 0x1Au, ".0.1a")]
+    [InlineData(0xABCDu, 0x10000u, ".abcd.10000")]
+    [InlineData(uint.MaxValue, uint.MaxValue, ".ffffffff.ffffffff")]
+    public void ComputeResourceHash_PartialReadAppendsHexSegment(uint offset, uint length, string suffix)
+    {
+        var path = Encoding.UTF8.GetBytes("d:/x/bg/ex6/a.tex");
+        var joined = Encoding.UTF8.GetBytes("d:/x/bg/ex6/a.tex" + suffix);
+        Assert.Equal(unchecked((int)Lumina.Misc.Crc32.Get(joined)), EarlyAccessEx6.ComputeResourceHash(path, offset, length));
+    }
+
+    [Fact]
+    public void ComputeResourceHash_ZeroLengthIgnoresOffset()
+    {
+        var path = Encoding.UTF8.GetBytes("bg/ex6/a.tex");
+        Assert.Equal(EarlyAccessEx6.ComputeResourceHash(path, 0, 0), EarlyAccessEx6.ComputeResourceHash(path, 128, 0));
+    }
+
+    // ── ResolveAssetsRoot / FindAssetsRootUnderParent ────────────────────────────────────────
+
+    private static void WithTempDir(Action<string> test)
+    {
+        var dir = Directory.CreateTempSubdirectory("hms-ex6-").FullName;
+        try { test(dir); }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    private static string MakeLvb(string root, string stageBg = V7t1)
+    {
+        var path = Path.Combine(root, "bg", stageBg.Replace('/', Path.DirectorySeparatorChar) + ".lvb");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, Array.Empty<byte>());
+        return root;
+    }
+
+    [Fact]
+    public void ResolveAssetsRoot_AcceptsRootOrItsParentOfFiles() => WithTempDir(dir =>
+    {
+        var root = Path.Combine(dir, "plain");
+        Directory.CreateDirectory(Path.Combine(root, "bg", "ex6"));
+        Assert.Equal(root, EarlyAccessEx6.ResolveAssetsRoot(root));
+        Assert.Equal(root, EarlyAccessEx6.ResolveAssetsRoot("  \"" + root + Path.DirectorySeparatorChar + "\"  "));
+
+        var mod = Path.Combine(dir, "mod");
+        Directory.CreateDirectory(Path.Combine(mod, "files", "bg", "ex6"));
+        Assert.Equal(Path.Combine(mod, "files"), EarlyAccessEx6.ResolveAssetsRoot(mod));
+    });
+
+    [Fact]
+    public void ResolveAssetsRoot_NullForUnusableInput() => WithTempDir(dir =>
+    {
+        Assert.Null(EarlyAccessEx6.ResolveAssetsRoot(null));
+        Assert.Null(EarlyAccessEx6.ResolveAssetsRoot("   "));
+        Assert.Null(EarlyAccessEx6.ResolveAssetsRoot(dir));
+        Assert.Null(EarlyAccessEx6.ResolveAssetsRoot(Path.Combine(dir, "missing")));
+    });
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("files")]
+    [InlineData("pack")]
+    [InlineData("pack/files")]
+    public void FindAssetsRootUnderParent_FindsEverySupportedLayout(string relative) => WithTempDir(dir =>
+    {
+        var root = relative.Length == 0 ? dir : Path.Combine(dir, relative.Replace('/', Path.DirectorySeparatorChar));
+        MakeLvb(root);
+        Assert.Equal(root, EarlyAccessEx6.FindAssetsRootUnderParent(dir));
+    });
+
+    [Fact]
+    public void FindAssetsRootUnderParent_AcceptsAnyZoneLvb() => WithTempDir(dir =>
+    {
+        foreach (var zone in EarlyAccessEx6.Zones)
+        {
+            var parent = Path.Combine(dir, zone.Code);
+            var root = MakeLvb(Path.Combine(parent, "pack"), zone.Bg);
+            Assert.Equal(root, EarlyAccessEx6.FindAssetsRootUnderParent(parent));
+        }
+    });
+
+    [Fact]
+    public void FindAssetsRootUnderParent_NullWithoutStageLvbOrTooDeep() => WithTempDir(dir =>
+    {
+        Directory.CreateDirectory(Path.Combine(dir, "other-mod", "bg", "ex6"));   // 只有目录、没有地图 .lvb
+        MakeLvb(Path.Combine(dir, "a", "b"));                                       // 超出一级子目录
+        Assert.Null(EarlyAccessEx6.FindAssetsRootUnderParent(dir));
+        Assert.Null(EarlyAccessEx6.FindAssetsRootUnderParent(null));
+        Assert.Null(EarlyAccessEx6.FindAssetsRootUnderParent(""));
+        Assert.Null(EarlyAccessEx6.FindAssetsRootUnderParent(Path.Combine(dir, "missing")));
+    });
+
+    // ── 源码中不得写死开发机路径 ─────────────────────────────────────────────────────────────
+
+    [Fact]
+    public void Sources_ContainNoUserProfilePaths() => AssertNoUserProfilePaths();
+
+    private static void AssertNoUserProfilePaths([CallerFilePath] string thisFile = "")
+    {
+        var repo = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
+        var userProfile = new Regex(@"[A-Za-z]:[\\/]+Users[\\/]+", RegexOptions.IgnoreCase);
+        var skipped = new[] { "bin", "obj", ".git", ".vs" };
+        var extensions = new[] { ".cs", ".csproj", ".props", ".json", ".md" };
+
+        var offenders = Directory.EnumerateFiles(repo, "*", SearchOption.AllDirectories)
+            .Select(f => Path.GetRelativePath(repo, f))
+            .Where(f => !f.Split(Path.DirectorySeparatorChar).Any(skipped.Contains))
+            .Where(f => extensions.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase))
+            .Where(f => userProfile.IsMatch(File.ReadAllText(Path.Combine(repo, f))))
+            .ToList();
+
+        Assert.True(offenders.Count == 0, "含用户目录路径的文件：" + string.Join(", ", offenders));
     }
 }

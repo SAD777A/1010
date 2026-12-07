@@ -3300,7 +3300,7 @@ public unsafe class MapSettingsService
     public byte GetStageDefaultWeather(string? stageBg)
     {
         if (string.IsNullOrWhiteSpace(stageBg)) return 0;
-        // 8.0 抢先地图：.lvb 只在 Penumbra 挂载的磁盘文件里，Lumina 读 7.x sqpack 读不到，直接用实测默认天气。
+        // 8.0 抢先地图：.lvb 只在本地散装资产里，Lumina 读 7.x sqpack 读不到，直接用实测默认天气。
         byte ex6Default = EarlyAccessEx6.GetDefaultWeather(stageBg);
         if (ex6Default != 0) return ex6Default;
         if (stageWeatherCache.TryGetValue(stageBg, out var cached)) return cached;

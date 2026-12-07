@@ -114,8 +114,12 @@ public class HMSyncUI
     // S315: direct reference to the carpet service for the Carpet tab (live two-way binding to its
     // tunables). Set by the plugin after construction.
     public CarpetService? Carpet;
-    // 8.0 抢先页：Penumbra 挂载检测（插件构造后注入）；未注入时按未连接显示。
-    public PenumbraStageProbe? PenumbraProbe;
+    // 8.0 抢先页：内置挂载器与扫描回调（插件构造后注入）；未注入时按未就绪显示。
+    public Ex6ResourceRedirectService? Ex6Redirect;
+    public System.Action? ReloadEx6Assets;
+    public System.Action? AutoDetectEx6Assets;
+    private string? ex6PathEdit;        // 资源目录输入框的临时内容，null = 尚未从配置载入
+    private bool ex6AutoRescanned;      // 首次打开本页且无索引时补扫一次（启动时 Penumbra 可能还没加载完）
     // 当前已加载舞台的 bg（未加载 / 普通地图为 null）。8.0 地图的天气选单按它取原生天气列表。
     public Func<string?>? CurrentStageBg;
 
@@ -4370,7 +4374,7 @@ ImGui.Spacing();
         "ex2/03_ocn_o3/evt/o3e2/level/o3e2",  // Seaship (o3e2) - NB-38
     };
     // Cutscene stages (populated by the plugin from CutsceneStageService). OnLoadCutscene loads by index.
-    public struct CutsceneEntry { public string Name; public string NameEn; public string Region; public string Quest; public string Code; public string Bg; public uint Id; public int Index; public bool Lab; public bool Dressed; public bool SetPiece; public bool EarlyAccess; }   // EarlyAccess: 8.0 抢先地图（需 Penumbra 挂载资产）   // b287 SetPiece: a scene built from bundles, listed in its own subsection   // b263 Lab (auto-ranked set) / b266 Dressed (has a cutscene dressing)
+    public struct CutsceneEntry { public string Name; public string NameEn; public string Region; public string Quest; public string Code; public string Bg; public uint Id; public int Index; public bool Lab; public bool Dressed; public bool SetPiece; public bool EarlyAccess; }   // EarlyAccess: 8.0 抢先地图（需本地资产目录）   // b287 SetPiece: a scene built from bundles, listed in its own subsection   // b263 Lab (auto-ranked set) / b266 Dressed (has a cutscene dressing)
     public List<CutsceneEntry> CutsceneEntries = new();
 
     // b266: dressed entries indexed by territory, rebuilt whenever the plugin swaps in a new CutsceneEntries list.
@@ -5245,18 +5249,17 @@ ImGui.Spacing();
         }
     }
 
-    // 「地图」页「8.0 抢先」分类：上方挂载状态卡片（Penumbra 连接、已挂载张数、刷新 / 复制路径 / 强制加载），
-    // 下方列出 EarlyAccessEx6.Zones 的 4 张图。进入按钮走 OnLoadCutscene，插件侧仍会做一次挂载检查兜底。
+    // 「地图」页「8.0 抢先」分类：上方内置挂载器状态卡片（索引情况、资源目录、扫描、开关），
+    // 下方列出 EarlyAccessEx6.Zones 的 4 张图。进入按钮走 OnLoadCutscene，插件侧仍会做一次就绪检查兜底。
     private void DrawEvercoldTab(float tableHeight)
     {
-        var probe = PenumbraProbe;
+        var loader = Ex6Redirect;
         var acc = Accent();
         var okCol = new Vector4(0.42f, 0.82f, 0.50f, 1f);
         var warnCol = new Vector4(0.96f, 0.72f, 0.30f, 1f);
+        var errCol = new Vector4(0.95f, 0.38f, 0.38f, 1f);
         var ic = System.Globalization.CultureInfo.InvariantCulture;
-        bool penumbraOn = probe?.PenumbraAvailable ?? false;
         int total = EarlyAccessEx6.Zones.Length;
-        int mountedCount = penumbraOn ? probe!.CountMountedEx6Zones() : 0;
         bool force = config.AllowUnmountedEx6Load;
 
         // 与按钮同高的实心圆点；占位用 Dummy，后续 SameLine 的文字需 AlignTextToFramePadding 对齐。
@@ -5268,36 +5271,74 @@ ImGui.Spacing();
             ImGui.GetWindowDrawList().AddCircleFilled(new Vector2(p.X + h * 0.3f, p.Y + h * 0.5f), h * 0.2f, ImGui.GetColorU32(col));
         }
 
-        BeginPanel("8.0 抢先体验 · 资产挂载");
-        string status = !penumbraOn ? "未检测到 Penumbra"
-            : mountedCount == 0 ? "已连接 Penumbra，但尚未挂载 8.0 Mod"
-            : "Penumbra 已连接 · 已挂载 " + mountedCount + "/" + total + " 张 8.0 地图";
-        StatusDot(penumbraOn && mountedCount > 0 ? okCol : warnCol);
+        if (!ex6AutoRescanned)
+        {
+            ex6AutoRescanned = true;
+            if (loader is { HooksReady: true, IsScanning: false, Ex6FileCount: 0 }) ReloadEx6Assets?.Invoke();
+        }
+
+        BeginPanel("8.0 抢先体验 · 内置挂载器");
+        bool scanning = loader?.IsScanning ?? false;
+        int readyCount = loader?.CountReadyStages() ?? 0;
+        bool ready = loader is { HooksReady: true, Ex6FileCount: > 0 };
+        string status = scanning ? "正在扫描 8.0 资产目录…"
+            : ready ? "已索引 " + loader!.Ex6FileCount + " 个 ex6 文件 / " + loader.BgCommonFileCount + " 个公共资源 · "
+                      + readyCount + "/" + total + " 张 8.0 地图就绪 · 已重定向 " + loader.RedirectHitCount + " 次"
+            : "未就绪：请指定 8.0 资源目录，或把资产包放进 Penumbra 的 Mod 目录后点「自动探测」";
+        var statusCol = !scanning && ready && readyCount > 0 ? okCol : warnCol;
+        StatusDot(statusCol);
         ImGui.SameLine(0f, 4f);
         ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted(status);
+        ImGui.TextColored(statusCol, status);
+        if (ready && ImGui.IsItemHovered()) ImGui.SetTooltip("资产目录：\n" + loader!.ResolvedRoot);
 
-        if (ImGui.Button("刷新检测##ex6refresh")) probe?.ForceRefresh();
-        ImGui.SameLine();
-        if (ImGui.Button("复制 .pmp 路径##ex6pmp")) ImGui.SetClipboardText(EarlyAccessEx6.DefaultPmpPath);
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Penumbra 一键导入包：\n" + EarlyAccessEx6.DefaultPmpPath);
-        ImGui.SameLine();
-        if (ImGui.Button("复制目录路径##ex6copy")) ImGui.SetClipboardText(EarlyAccessEx6.DefaultExportPath);
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("解包目录：\n" + EarlyAccessEx6.DefaultExportPath);
-        const string forceLabel = "跳过检测强制加载（调试）##ex6force";
-        float forceW = ImGui.CalcTextSize(forceLabel, true).X + ImGui.GetFrameHeight() + ImGui.GetStyle().ItemInnerSpacing.X;
-        ImGui.SameLine();
-        if (ImGui.GetContentRegionAvail().X - PanelPad < forceW) ImGui.NewLine();   // 窄窗口时换行，不顶出卡片
-        if (ImGui.Checkbox(forceLabel, ref force)) { config.AllowUnmountedEx6Load = force; config.Save(); }
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("未检测到 Penumbra 挂载时仍尝试加载，可能进入黑屏虚空，仅用于排错。");
+        if (loader is { HooksReady: false }) ImGui.TextColored(errCol, loader.HooksError);
+        if (loader is { SkippedLongPathCount: > 0 })
+            ImGui.TextColored(warnCol, loader.SkippedLongPathCount + " 个文件路径过长（超过 255 字符）已跳过，建议把资产放到短路径，如 D:\\FF14_80。");
 
-        ImGui.TextDisabled("在 Penumbra 导入上方 .pmp 包或目录并在「默认合集」启用后即可直接进图；"
-            + "进图首帧会自动开启浮空地板并套用 8.0 原生天气，也可继续使用 7.x 天气预设。回城请点停止或 /hms stop。");
+        ex6PathEdit ??= config.Ex6AssetsPath;
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("8.0 资源目录");
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(MathF.Max(120f, ImGui.GetContentRegionAvail().X - PanelPad));
+        ImGui.InputTextWithHint("##ex6path", "留空 = 自动探测 Penumbra 目录", ref ex6PathEdit, 512);
+
+        if (ImGui.Button("应用并扫描##ex6apply"))
+        {
+            ex6PathEdit = ex6PathEdit.Trim().Trim('"');
+            config.Ex6AssetsPath = ex6PathEdit;
+            config.Save();
+            ReloadEx6Assets?.Invoke();
+        }
+        ImGui.SameLine();
+        if (ImGui.Button("自动探测##ex6auto"))
+        {
+            AutoDetectEx6Assets?.Invoke();
+            ex6PathEdit = config.Ex6AssetsPath;
+        }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("清空指定目录，改在 Penumbra 的 Mod 目录下查找。");
+        ImGui.SameLine();
+        if (ImGui.Button("刷新##ex6refresh")) ReloadEx6Assets?.Invoke();
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("按已保存的设置重新扫描。");
+
+        bool bgCommon = config.Ex6RedirectBgCommon;
+        if (ImGui.Checkbox("仅在 8.0 地图内挂载 8.0 公共资源（bgcommon）##ex6bgcommon", ref bgCommon))
+        {
+            config.Ex6RedirectBgCommon = bgCommon;
+            config.Save();
+        }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("关闭后任何地图都不挂载 8.0 公共资源。开启时离开 8.0 地图即停止。");
+        if (ImGui.Checkbox("跳过检测强制加载（调试）##ex6force", ref force)) { config.AllowUnmountedEx6Load = force; config.Save(); }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("资源未就绪时仍尝试加载，可能进入黑屏虚空，仅用于排错。");
+
+        ImGui.TextDisabled("已由 HMapSync-CN 内置直接读取 .lvb/.lgb/.sgb 及全部 ex6 资产，无需在 Penumbra 中启用该 Mod"
+            + "（可在 Penumbra 中取消勾选以避免弹出 .sgb/.lgb/.lvb 警告）。");
+        ImGui.TextDisabled("进图首帧会自动开启浮空地板并套用 8.0 原生天气，也可继续使用 7.x 天气预设。回城请点停止或 /hms stop。");
         EndPanel();
 
         var f = filter.Trim();
         var flags = ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY | ImGuiTableFlags.PadOuterX;
-        // 顶部状态卡片已消耗约 110px，这里按剩余高度排表，避免沿用旧 tableHeight 导致底部溢出。
+        // 顶部状态卡片高度不固定，这里按剩余高度排表，避免沿用旧 tableHeight 导致底部溢出。
         float availTableH = MathF.Max(140f, ImGui.GetContentRegionAvail().Y);
         if (!ImGui.BeginTable("##ex6tbl", 5, flags, new Vector2(0f, availTableH))) return;
         SuspendWrap();
@@ -5325,14 +5366,14 @@ ImGui.Spacing();
             int csIndex = -1;
             foreach (var e in CutsceneEntries)
                 if (e.EarlyAccess && e.Bg == z.Bg) { csIndex = e.Index; break; }
-            string? resolved = null;
-            bool mounted = penumbraOn && probe!.IsStageMounted(z.Bg, out resolved);
+            string? diskLvb = null;
+            bool mounted = loader != null && loader.IsStageReady(z.Bg, out diskLvb);
 
             ImGui.TableNextRow();
             ImGui.TableSetColumnIndex(0);
             StatusDot(mounted ? okCol : DimGlyph());
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(mounted ? "已挂载：" + resolved : "未挂载：Penumbra 默认合集没有重定向 " + EarlyAccessEx6.RequiredLvbGamePath(z.Bg));
+                ImGui.SetTooltip(mounted ? "已就绪：" + diskLvb : "未就绪：资产目录里没有 " + EarlyAccessEx6.RequiredLvbGamePath(z.Bg));
 
             ImGui.TableSetColumnIndex(1);
             DrawCutsceneStar(z.Bg, acc);
@@ -5352,8 +5393,8 @@ ImGui.Spacing();
             if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             {
                 if (csIndex < 0) ImGui.SetTooltip("场景列表尚未就绪。");
-                else if (!mounted && !force) ImGui.SetTooltip("请先在 Penumbra 默认合集启用 8.0 资产 Mod，再点「刷新检测」。");
-                else if (!mounted) ImGui.SetTooltip("未检测到挂载，按「强制加载」尝试进入，可能黑屏。");
+                else if (!mounted && !force) ImGui.SetTooltip("请先指定含该地图的 8.0 资源目录，再点「刷新」。");
+                else if (!mounted) ImGui.SetTooltip("资源未就绪，按「强制加载」尝试进入，可能黑屏。");
                 else ImGui.SetTooltip("进入 " + z.DisplayNameZh + "（未在会话中时先开单人会话）。");
             }
         }

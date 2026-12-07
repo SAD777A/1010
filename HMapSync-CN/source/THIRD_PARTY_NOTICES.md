@@ -2,6 +2,8 @@
 
 HMapSync-CN 是 HMapSync（© Enceladeum，AGPL-3.0，https://github.com/Enceladeum/HMapSync）的修改版，许可全文见 LICENSE。
 
+8.0 散装文件加载器（Services/Ex6ResourceRedirectService.cs）的钩子签名与读取方式参照 Penumbra（https://github.com/xivdev/Penumbra）。
+
 部分绝本阶段数据来自 AnoMech（AGPL-3.0，https://github.com/anomek/AnoMech）。
 
 游戏内名称、文本和数据的版权归 SQUARE ENIX 及其授权方所有，不在上述许可范围内。

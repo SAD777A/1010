@@ -153,7 +153,7 @@ public unsafe class ZoneLoadService : IDisposable
             // CN port: the donor's territory is in none of the stage's filters, so the game would load every layer
             // variant at once. Venues with a hand-tuned StageHideStates pair were authored on that composite: keep it.
             stageKeyChosen = PendingStageKey.HasValue;
-            // 8.0 抢先地图的 .lgb 只在 Penumbra 挂载的磁盘文件里，7.x dataManager 读不到：直接用 0，不去读。
+            // 8.0 抢先地图的 .lgb 只在本地散装资产里，7.x dataManager 读不到：直接用 0，不去读。
             uint stageKey = PendingStageKey
                 ?? (StageHideStates.ContainsKey(stageBg) || EarlyAccessEx6.IsEx6StageBg(stageBg) ? 0 : MapEffectService.GetStageSceneKey(dataManager, stageBg));
             PendingStageKey = null;

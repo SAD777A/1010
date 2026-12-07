@@ -1,15 +1,14 @@
 using System;
+using System.Globalization;
 using System.IO;
+using System.Text;
 
 namespace HMSync.Services;
 
-// 8.0（Evercold）抢先体验地图：从跑分包提取的 4 张 ex6 场景，经 Penumbra 挂载后按过场舞台的 bg 替换方式加载。
+// 8.0（Evercold）抢先体验地图：从跑分包提取的 4 张 ex6 场景，由 Ex6ResourceRedirectService 读取磁盘散装文件，按过场舞台的 bg 替换方式加载。
 // 纯逻辑，不依赖 Dalamud / Lumina，主插件与 xUnit 单测共用。
 public static class EarlyAccessEx6
 {
-    public const string DefaultExportPath = @"C:\Users\SAD7\.gemini\antigravity\scratch\evercold-unpacker\ex6_hmap_export";
-    public const string DefaultPmpPath = @"C:\Users\SAD7\.gemini\antigravity\scratch\evercold-unpacker\FFXIV-8.0-Evercold-ex6-Maps-v0.2.0.pmp";
-
     public sealed record Ex6ZoneSpec(
         string Name,
         string DisplayNameZh,
@@ -76,7 +75,7 @@ public static class EarlyAccessEx6
         return s;
     }
 
-    /// <summary>Penumbra 需要重定向的 .lvb 游戏路径：<c>bg/&lt;stage&gt;.lvb</c>（小写）。</summary>
+    /// <summary>舞台的 .lvb 游戏路径：<c>bg/&lt;stage&gt;.lvb</c>（小写）。</summary>
     public static string RequiredLvbGamePath(string stageBg) => "bg/" + NormalizeStageBg(stageBg) + ".lvb";
 
     public static Ex6ZoneSpec? FindByBg(string? bg)
@@ -108,5 +107,122 @@ public static class EarlyAccessEx6
         if (p.Length == 0 || !Path.IsPathRooted(p)) return false;
         try { return (fileExists ?? File.Exists)(p); }
         catch { return false; }
+    }
+
+    // ── 散装资产的路径与重定向规则 ───────────────────────────────────────────────
+
+    /// <summary>规范化游戏资源路径：去首尾空白、反斜杠转正斜杠、去前导斜杠、转小写。</summary>
+    public static string NormalizeGamePath(string raw)
+        => raw.Trim().Replace('\\', '/').TrimStart('/').ToLowerInvariant();
+
+    /// <summary>
+    /// 把用户给的目录解析为资产根目录（即 <c>bg/ex6</c> 的上一级）：目录本身含 <c>bg/ex6</c> 返回它，
+    /// 其 <c>files</c> 子目录含 <c>bg/ex6</c> 返回 <c>files</c>，否则返回 null。容忍资源管理器「复制为路径」带的引号。
+    /// </summary>
+    public static string? ResolveAssetsRoot(string? inputPath)
+    {
+        var input = CleanDirectoryInput(inputPath);
+        if (input.Length == 0) return null;
+        try
+        {
+            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(input));
+            if (Directory.Exists(Path.Combine(full, "bg", "ex6"))) return full;
+            var files = Path.Combine(full, "files");
+            return Directory.Exists(Path.Combine(files, "bg", "ex6")) ? files : null;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>
+    /// 在 <paramref name="parentDir"/>、其 <c>files</c>、一级子目录及子目录的 <c>files</c> 中，找首个含任一 8.0 地图
+    /// .lvb 的资产根目录（适配 Penumbra Mod 根目录下的合体包或解包文件夹）。找不到返回 null。
+    /// </summary>
+    public static string? FindAssetsRootUnderParent(string? parentDir)
+    {
+        var input = CleanDirectoryInput(parentDir);
+        if (input.Length == 0) return null;
+        try
+        {
+            var parent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(input));
+            if (!Directory.Exists(parent)) return null;
+            if (ProbeAssetsRoot(parent) is { } direct) return direct;
+
+            var children = Directory.GetDirectories(parent);
+            Array.Sort(children, StringComparer.OrdinalIgnoreCase);   // 多个候选时结果稳定
+            foreach (var child in children)
+                if (ProbeAssetsRoot(child) is { } found) return found;
+        }
+        catch { /* 目录不可读时按找不到处理 */ }
+        return null;
+    }
+
+    private static string CleanDirectoryInput(string? input) => input?.Trim().Trim('"').Trim() ?? "";
+
+    private static string? ProbeAssetsRoot(string dir)
+    {
+        if (HasAnyStageLvb(dir)) return dir;
+        var files = Path.Combine(dir, "files");
+        return HasAnyStageLvb(files) ? files : null;
+    }
+
+    private static bool HasAnyStageLvb(string root)
+    {
+        foreach (var z in Zones)
+            if (File.Exists(Path.Combine(root, "bg", z.Bg + ".lvb"))) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// 已规范化的游戏路径是否应改读散装文件。<c>bg/ex6/</c> 在 7.x 客户端里不存在，始终重定向；
+    /// <c>bgcommon/</c> 与老地图共用，只在 8.0 地图内且开关打开时重定向。
+    /// </summary>
+    public static bool ShouldRedirect(string normalizedGamePath, bool inEx6Stage, bool redirectBgCommon)
+    {
+        if (normalizedGamePath.StartsWith("bg/ex6/", StringComparison.Ordinal)) return true;
+        return inEx6Stage && redirectBgCommon && normalizedGamePath.StartsWith("bgcommon/", StringComparison.Ordinal);
+    }
+
+    /// <summary>游戏 SeFileDescriptor 里的路径缓冲固定为 260 字符，超长路径不能交给游戏。</summary>
+    public static bool IsSafeWindowsPathLength(string? diskPath)
+        => !string.IsNullOrEmpty(diskPath) && diskPath.Length < 256;
+
+    // ── 资源哈希 ────────────────────────────────────────────────────────────────
+
+    private static readonly uint[] CrcTable = BuildCrcTable();
+
+    private static uint[] BuildCrcTable()
+    {
+        var table = new uint[256];
+        for (uint i = 0; i < table.Length; i++)
+        {
+            uint c = i;
+            for (int bit = 0; bit < 8; bit++)
+                c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+        return table;
+    }
+
+    // 与 Lumina.Misc.Crc32.Get 一致：IEEE 802.3 反射多项式，初值 0xFFFFFFFF，末尾不取反（单测逐一对照）。
+    private static uint UpdateCrc(uint crc, ReadOnlySpan<byte> data)
+    {
+        foreach (var b in data)
+            crc = CrcTable[(byte)(crc ^ b)] ^ (crc >> 8);
+        return crc;
+    }
+
+    /// <summary>
+    /// 游戏资源管理器使用的路径哈希。分段读取（<paramref name="segmentLength"/> 非 0）时，
+    /// 哈希对象是 <c>路径.偏移.长度</c>（小写十六进制）。<paramref name="utf8LowerPath"/> 不含结尾的 NUL 字节。
+    /// </summary>
+    public static int ComputeResourceHash(ReadOnlySpan<byte> utf8LowerPath, uint segmentOffset, uint segmentLength)
+    {
+        uint crc = UpdateCrc(0xFFFFFFFFu, utf8LowerPath);
+        if (segmentLength != 0)
+        {
+            var suffix = string.Create(CultureInfo.InvariantCulture, $".{segmentOffset:x}.{segmentLength:x}");
+            crc = UpdateCrc(crc, Encoding.ASCII.GetBytes(suffix));
+        }
+        return unchecked((int)crc);
     }
 }

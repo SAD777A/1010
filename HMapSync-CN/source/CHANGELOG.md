@@ -5,6 +5,22 @@ All notable changes to HMapSync (HMS) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.3.0] - 2026-12-07 (HMapSync-CN, in development)
+
+### Added
+
+- **Built-in loose-file loader for the 8.0 maps** (`Ex6ResourceRedirectService`). Penumbra refuses to redirect `.lvb` / `.lgb` / `.sgb`, so HMS now reads `bg/ex6/` straight from disk itself; `bgcommon/` is redirected only while on an 8.0 stage. The Penumbra mod no longer needs to be enabled.
+- **Asset folder setting** on the "8.0 抢先" tab: explicit path or auto-detection under Penumbra's mod directory, apply / auto-detect / refresh buttons, `bgcommon` toggle, index and redirect counters, and warnings for hook failures or over-long paths.
+
+### Changed
+
+- Map readiness is decided by the built-in index instead of Penumbra's `ResolveDefaultPath`, which reported installed packs as unmounted.
+
+### Fixed
+
+- Removed hard-coded local developer paths and the two "copy path" buttons that exposed them.
+- Guests now clear the previous swap-stage marker when the host returns to a normal map.
+
 ## [1.2.2.0] - 2026-12-07 (HMapSync-CN, in development)
 
 ### Added

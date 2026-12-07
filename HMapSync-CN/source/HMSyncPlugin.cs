@@ -53,7 +53,10 @@ public sealed class HMSyncPlugin : IDalamudPlugin
     private readonly SkillSyncService skillSync;   // COSM_1_016: cosmetic skill capture + peer replay
     private readonly EmoteUnlockService emoteUnlock;   // NB-40: in-session ownership bypass so native triggers fire locked emotes
     private readonly HOutfitsIpc hOutfits;   // b292: HOutfits weapon-override IPC (read-only consumer)
-    private readonly PenumbraStageProbe penumbraProbe;   // 8.0 抢先地图：Penumbra 是否已挂载 ex6 资产
+    private readonly PenumbraStageProbe penumbraProbe;   // 8.0 抢先地图：取 Penumbra Mod 根目录以自动探测资产
+    private readonly Ex6ResourceRedirectService ex6Redirect;   // 8.0 抢先地图：内置散装文件加载器
+    // 8.0 地图正在发起加载（CreateScene 同步读取阶段就要命中 bgcommon）。资源线程会读它。
+    private volatile bool pendingEx6Load;
     // 8.0 抢先地图加载后，等首次 Reassert（场景与落点已就位、ZoneWillChange 的 carpet.Disable 已跑完）再开浮空地板。
     private bool pendingAutoCarpetForEx6;
     private readonly InstalledPluginService installedPlugins;   // v0.7.371: Modules panel presence + open
@@ -391,6 +394,9 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         // b292: HOutfits weapon override → Cold lane → peers draw it on our body (StateApplyService.ApplyWeaponOverride).
         hOutfits = new HOutfitsIpc(pluginInterface, log);
         penumbraProbe = new PenumbraStageProbe(pluginInterface, log);
+        ex6Redirect = new Ex6ResourceRedirectService(hooks, sigScanner, log,
+            isEx6Active: () => pendingEx6Load || EarlyAccessEx6.IsEx6StageBg(zoneLoad.ActiveStageBg),
+            redirectBgCommon: () => config.Ex6RedirectBgCommon);
         stateCapture.WeaponOverrideSupplier = () => hOutfits.GetWeaponOverride();
         stateApply.ApplyMonikerName = (idx, name, hideFc, hideName, hideTitle, hideStatus, redraw) => moniker.ApplyName(idx, name, hideFc, hideName, hideTitle, hideStatus, redraw);
         moniker.LocalPlayerIndex = () => { var lp = objectTable.LocalPlayer; return lp != null ? (int)lp.ObjectIndex : -1; };
@@ -579,13 +585,16 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             OnLoadCutscene = idx => RunOnMainThread(() =>
             {
                 if (idx < 0 || idx >= cutscene.Stages.Count) return;
-                if (!CheckEarlyAccessLoad(cutscene.Stages[idx])) return;   // 8.0 抢先地图：未挂载时拦截，不进黑屏
+                if (!CheckEarlyAccessLoad(cutscene.Stages[idx])) return;   // 8.0 抢先地图：资源未就绪时拦截，不进黑屏
                 uint donor = clientState.TerritoryType != 0 ? clientState.TerritoryType : 1u;   // current zone as the donor
                 if (!relay.IsSessionActive) DoStartSolo();                 // solo-if-idle, mirrors DoQuickLoad
                 if (relay.IsSessionActive)
                 {
                     var stage = cutscene.Stages[idx];
+                    // 房客无权换图：LoadStage 会先写 ActiveStageBg 再被 DoLoad 拒绝，残留的 ex6 标记会让老地图读到 8.0 公共资源。
+                    if (stage.EarlyAccess && !relay.HasMapAuthority) { chat.Print("[HMSync] Only the host can load zones."); return; }
                     pendingAutoCarpetForEx6 = stage.EarlyAccess;
+                    pendingEx6Load = stage.EarlyAccess;
                     dressing.Arm(stage.DressingRow);   // b260: rides the zone change LoadStage triggers (0 = plain stage)
                     cutscene.LoadStage(stage, donor, DoLoad);   // DoLoad brings up the filter
                     dressing.Disarm();                 // consumed by ZoneWillChange if the load ran; dropped if it aborted
@@ -619,7 +628,9 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             CanUseOrnament = CanUseOrnamentSafe, // S322k: same for the Accessories tab
             CanUseMount = CanUseMountSafe,    // S323c: same for the Mounts tab
             Carpet = carpet,   // S315: Carpet tab binds live to the service
-            PenumbraProbe = penumbraProbe,   // 8.0 抢先页：挂载状态
+            Ex6Redirect = ex6Redirect,   // 8.0 抢先页：内置挂载器状态
+            ReloadEx6Assets = ReloadEx6Assets,
+            AutoDetectEx6Assets = AutoDetectEx6Assets,
             CurrentStageBg = () => zoneLoad.IsZoneLoaded ? zoneLoad.ActiveStageBg : null,   // 8.0 地图的天气选单按舞台取原生天气
             MapSettings = mapSettings,   // S326: Map Settings tab reads legal weather / BGM names per territory
             CurrentLoadedZone = () => zoneLoad.CurrentLoadedZone,   // S326d: live-vs-prep mode discrimination
@@ -821,6 +832,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         ui.ReloadTrackDtr = () => trackDtr.Reload();   // Config-tab toggle hook
 
         framework.Update += OnFrameworkUpdate;
+        ReloadEx6Assets();   // 启动时后台扫描 8.0 资产目录；钩子在扫描完成后的框架帧里启用
 
         // v0.7.448: if a prior session crashed with maps still auto-revealed, a pending-restore file exists.
         // Replay those restores once the discovery manager is live (deferred poll), then delete the file.
@@ -1435,15 +1447,36 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         return null;
     }
 
-    // 8.0 抢先地图的加载前检查：Penumbra 默认合集未挂载该图的 .lvb 时拦截（除非开启了强制加载），
+    // 8.0 抢先地图的加载前检查：内置挂载器没索引到该图的 .lvb 时拦截（除非开启了强制加载），
     // 否则 CreateScene 读不到场景，会掉进黑屏虚空。非抢先舞台直接放行。
     private bool CheckEarlyAccessLoad(CutsceneStageService.Stage stage)
     {
         if (!stage.EarlyAccess || config.AllowUnmountedEx6Load) return true;
-        if (penumbraProbe.IsStageMounted(stage.Bg, out _)) return true;
-        chat.Print("[HMSync] 未检测到 Penumbra 挂载 " + EarlyAccessEx6.RequiredLvbGamePath(stage.Bg)
-            + "，请先将 8.0 资产目录导入 Penumbra 默认合集并启用（或在「8.0 抢先」页勾选强制尝试）。");
+        if (ex6Redirect.IsStageReady(stage.Bg, out _)) return true;
+
+        if (!ex6Redirect.HooksReady) chat.Print("[HMSync] " + ex6Redirect.HooksError);
+        else if (ex6Redirect.IsScanning) chat.Print("[HMSync] 正在扫描 8.0 资产目录，请稍后再试。");
+        else
+        {
+            // 启动时 Penumbra 可能还没加载完，这里补扫一次。
+            ReloadEx6Assets();
+            chat.Print("[HMSync] 未找到 " + EarlyAccessEx6.RequiredLvbGamePath(stage.Bg)
+                + "，已重新扫描。若仍无法进入，请在「8.0 抢先」页指定资源目录。");
+        }
         return false;
+    }
+
+    // 按当前配置重新扫描 8.0 资产目录；未指定目录时在 Penumbra Mod 根目录下自动探测。
+    private void ReloadEx6Assets()
+        => ex6Redirect.StartReloadAsync(config.Ex6AssetsPath,
+            string.IsNullOrWhiteSpace(config.Ex6AssetsPath) ? penumbraProbe.GetModDirectory() : null,
+            RunOnMainThread);
+
+    private void AutoDetectEx6Assets()
+    {
+        config.Ex6AssetsPath = "";
+        config.Save();
+        ReloadEx6Assets();
     }
 
     private CutsceneStageService.Stage? FindStageByKey(string key)
@@ -1589,7 +1622,9 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             }
             if (!CheckEarlyAccessLoad(stage)) { pendingBookmark = null; return; }
             uint donor = clientState.TerritoryType != 0 ? clientState.TerritoryType : 1u;   // 与 OnLoadCutscene 相同：当前地图作为 donor
+            if (stage.EarlyAccess && !relay.HasMapAuthority) { pendingBookmark = null; chat.Print("[HMSync] Only the host can load zones."); return; }
             pendingAutoCarpetForEx6 = stage.EarlyAccess;
+            pendingEx6Load = stage.EarlyAccess;
             dressing.Arm(stage.DressingRow);
             cutscene.LoadStage(stage, donor, DoLoad);
             dressing.Disarm();
@@ -2896,7 +2931,11 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         if (zoneLoad.PendingStageBg == null)
             zoneLoad.ActiveStageBg = null;
         var stageBg = zoneLoad.ActiveStageBg;
-        if (!EarlyAccessEx6.IsEx6StageBg(stageBg)) pendingAutoCarpetForEx6 = false;   // 普通地图 / 其他舞台不自动开浮空地板
+        if (!EarlyAccessEx6.IsEx6StageBg(stageBg))
+        {
+            pendingAutoCarpetForEx6 = false;   // 普通地图 / 其他舞台不自动开浮空地板
+            pendingEx6Load = false;
+        }
 
         // v0.7.340: name the CUTSCENE stage, not the donor territory. For a swap stage the territoryId is the donor
         // (e.g. the apartment), so GetZoneName(territoryId) printed "Ingleside Apartment" instead of the stage. Prefer
@@ -3067,6 +3106,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
     {
         EndReconnect();   // b285: any teardown (stop, leave, error, give-up) ends an auto-reconnect in flight
         pendingAutoCarpetForEx6 = false;
+        pendingEx6Load = false;
         // S289: AIRBORNE-STOP FIX. Do NOT revoke flight while still airborne over the foreign zone -
         // the moment IsFlightProhibited flips back to prohibited, the GAME force-relocates the airborne
         // actor to a "valid" position, which over flyable-but-not-walkable space (e.g. the Clyteum)
@@ -5698,6 +5738,8 @@ public sealed class HMSyncPlugin : IDalamudPlugin
                 zoneLoad.ActiveStageBg = data.StageBg;
                 zoneLoad.PendingStageBg = data.StageBg;
             }
+            else zoneLoad.ActiveStageBg = null;   // 房主换回普通地图：不清掉的话，上一张舞台的标记会残留（8.0 公共资源会串进老地图）
+            pendingEx6Load = false;   // 房客路径靠 ActiveStageBg 判定，已在 LoadZone 之前写好
 
             var peerIndices = stateApply.GetPeerObjectIndices();
             dressing.Arm(data.DressingRow);   // b260: rides this load's ZoneWillChange (0 = plain)
@@ -6010,6 +6052,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
     public void Dispose()
     {
         disposed = true;
+        pendingEx6Load = false;
         framework.Update -= OnFrameworkUpdate;
 #if HMS_TESTING
         commands.RemoveHandler("/hmst");   // NB-22: testing build registers ONLY /hmst (see AddHandler)
@@ -6074,6 +6117,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         sayFilter.Dispose();
         cutscene.Dispose();
         zoneLoad.Dispose();
+        try { ex6Redirect.Dispose(); } catch (Exception ex) { log.Warning("[HMSync] ex6 redirect dispose failed: " + ex.Message); }   // 在场景回退之后再摘钩子
         try { questSpoof.Dispose(); } catch { }   // NB-19 Phase 1: unhook the three quest reads
         relayHealth.Dispose();   // stop the background /health poll
         noclip.Dispose();

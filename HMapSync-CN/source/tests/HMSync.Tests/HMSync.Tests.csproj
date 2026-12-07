@@ -17,6 +17,13 @@
     </ItemGroup>
 
     <ItemGroup>
+        <!-- 只用于对照 Lumina.Misc.Crc32；DALAMUD_HOME 由仓库根目录的 Directory.Build.props 给出。 -->
+        <Reference Include="Lumina">
+            <HintPath>$(DALAMUD_HOME)\Lumina.dll</HintPath>
+        </Reference>
+    </ItemGroup>
+
+    <ItemGroup>
         <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
         <PackageReference Include="xunit" Version="2.9.3" />
         <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4">
