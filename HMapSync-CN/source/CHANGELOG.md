@@ -5,6 +5,16 @@ All notable changes to HMapSync (HMS) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1.0] - 2026-12-08 (HMapSync-CN, in development)
+
+### Fixed
+
+- **Entering an 8.0 map crashed the international client.** The 8.0 layouts place EventNPCs and EventObjects whose ENpcBase / EObj rows the running client does not have; the stand-object manager then dereferenced the missing row. The ex6 scan now checks every `bg/ex6/*.lgb` against the running client's sheets, removes only the instances whose row is missing, and redirects the layout to a filtered copy in the plugin's `ex6-cache` folder. Layouts with nothing to remove are served unchanged, and a layout that fails the structure check is left as it is.
+
+### Changed
+
+- **Puppet movement sync is throttled and smoothed.** HDM reports a possessed puppet's position every frame (60–144 Hz, even when standing still); HMS now sends it at most 20 times a second, re-sends an unchanged pose once a second, and always delivers the final resting pose. Receivers interpolate mirror puppets between samples instead of snapping them, and still snap jumps over 10 m.
+
 ## [1.4.0.0] - 2026-12-08 (HMapSync-CN, in development)
 
 ### Added

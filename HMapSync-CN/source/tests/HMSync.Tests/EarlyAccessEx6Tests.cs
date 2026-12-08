@@ -359,6 +359,87 @@ public class EarlyAccessEx6Tests
         Assert.Equal(0.5f, BitConverter.ToSingle(multi, 0x128));
     }
 
+    // 最小 LGB：一个 LGP1 块，每个图层一张实例偏移表，实例 +0 为类型、+0x30 为基础 ID。
+    private static byte[] MakeLgb(params (int Type, uint BaseId)[][] layers)
+    {
+        var ms = new MemoryStream();
+        var w = new BinaryWriter(ms);
+        w.Write("LGB1"u8); w.Write(0); w.Write(1);
+        w.Write("LGP1"u8); w.Write(0);
+        w.Write(0); w.Write(0); w.Write(0x10); w.Write(layers.Length);   // 图层表在块内 +0x10 = 文件 0x24
+        long layerTable = ms.Position;
+        long cursor = layerTable + layers.Length * 4;
+        var layerStarts = new long[layers.Length];
+        foreach (var (layer, i) in layers.Select((l, i) => (l, i)))
+        {
+            layerStarts[i] = cursor;
+            cursor += 0x20 + layer.Length * 4 + layer.Length * 0x40;
+        }
+        for (int i = 0; i < layers.Length; i++) w.Write((int)(layerStarts[i] - layerTable));
+        for (int i = 0; i < layers.Length; i++)
+        {
+            var layer = layers[i];
+            ms.Position = layerStarts[i];
+            w.Write(i + 1); w.Write(0); w.Write(0x20); w.Write(layer.Length);
+            long table = layerStarts[i] + 0x20;
+            for (int j = 0; j < layer.Length; j++)
+            {
+                ms.Position = table + j * 4;
+                w.Write((int)(layer.Length * 4 + j * 0x40));
+                ms.Position = table + layer.Length * 4 + j * 0x40;
+                w.Write(layer[j].Type); w.Write(j); w.Write(0);
+                ms.Position = table + layer.Length * 4 + j * 0x40 + 0x30;
+                w.Write(layer[j].BaseId); w.Write(new byte[12]);
+            }
+        }
+        return ms.ToArray();
+    }
+
+    private static List<List<(int, uint)>> ReadLgb(byte[] lgb)
+    {
+        var result = new List<List<(int, uint)>>();
+        long layerTable = 20 + BitConverter.ToInt32(lgb, 28);
+        for (int i = 0; i < BitConverter.ToInt32(lgb, 32); i++)
+        {
+            long layer = layerTable + BitConverter.ToInt32(lgb, (int)(layerTable + i * 4));
+            long table = layer + BitConverter.ToInt32(lgb, (int)layer + 8);
+            var list = new List<(int, uint)>();
+            for (int j = 0; j < BitConverter.ToInt32(lgb, (int)layer + 12); j++)
+            {
+                long instance = table + BitConverter.ToInt32(lgb, (int)(table + j * 4));
+                list.Add((BitConverter.ToInt32(lgb, (int)instance), BitConverter.ToUInt32(lgb, (int)instance + 0x30)));
+            }
+            result.Add(list);
+        }
+        return result;
+    }
+
+    [Fact]
+    public void StripMissingLgbInstances_DropsOnlyMissingNpcAndEventObjects()
+    {
+        var lgb = MakeLgb(
+            new[] { (1, 5u), (8, 1060149u), (8, 1000100u), (45, 2015714u), (45, 2000001u), (9, 9999999u) },
+            new[] { (1, 6u), (6, 7u) });
+        bool Exists(int type, uint id) => type == EarlyAccessEx6.LgbEventNpc ? id < 1060000u : id != 2015714u;
+        Assert.Equal(2, EarlyAccessEx6.StripMissingLgbInstances(lgb, Exists));
+        var layers = ReadLgb(lgb);
+        Assert.Equal(new List<(int, uint)> { (1, 5u), (8, 1000100u), (45, 2000001u), (9, 9999999u) }, layers[0]);   // 战斗 NPC 不检查
+        Assert.Equal(new List<(int, uint)> { (1, 6u), (6, 7u) }, layers[1]);
+        Assert.Equal(0, EarlyAccessEx6.StripMissingLgbInstances(lgb, Exists));
+    }
+
+    [Fact]
+    public void StripMissingLgbInstances_LeavesMalformedFilesUntouched()
+    {
+        var lgb = MakeLgb(new[] { (8, 1060149u) });
+        var broken = lgb.ToArray();
+        BitConverter.TryWriteBytes(broken.AsSpan(32), 50);   // 图层数超出文件
+        var copy = broken.ToArray();
+        Assert.Equal(0, EarlyAccessEx6.StripMissingLgbInstances(broken, (_, _) => false));
+        Assert.Equal(copy, broken);
+        Assert.Equal(0, EarlyAccessEx6.StripMissingLgbInstances("NOPE"u8.ToArray(), (_, _) => false));
+    }
+
     [Fact]
     public void ResolveBenchmarkSqpack_AcceptsAnyLevelButRequiresEx6()
     {

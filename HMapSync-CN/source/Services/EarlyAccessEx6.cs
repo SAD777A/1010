@@ -408,6 +408,69 @@ public static class EarlyAccessEx6
         return true;
     }
 
+    // ── LGB 实例过滤 ────────────────────────────────────────────────────────────
+
+    /// <summary>LGB 实例类型：事件 NPC（基础 ID 指向 ENpcBase）。</summary>
+    public const int LgbEventNpc = 8;
+    /// <summary>LGB 实例类型：事件物体（基础 ID 指向 EObj）。</summary>
+    public const int LgbEventObject = 45;
+
+    /// <summary>
+    /// 从 LGB 的各图层实例列表里去掉基础 ID 在当前客户端表里不存在的事件 NPC / 事件物体，原地修改，返回去掉的个数。
+    /// 有的资产包带回了 8.0 新增的 NPC（ENpcBase 1060149 起），7.x 客户端没有这些行，NPC 进入生成范围时
+    /// StandObjectManager 读到空行即崩溃。只改图层的实例偏移表与数量，实例数据原样留在文件里；结构不符时不做任何修改。
+    /// </summary>
+    public static int StripMissingLgbInstances(byte[] lgb, Func<int, uint, bool> rowExists)
+    {
+        // 文件头 LGB1(4) + 大小(4) + 块数(4)，随后 LGP1 块头(8)，块内：组 ID、名称偏移、图层表偏移、图层数。
+        if (lgb.Length < 0x24 || !lgb.AsSpan(0, 4).SequenceEqual("LGB1"u8) || !lgb.AsSpan(12, 4).SequenceEqual("LGP1"u8)) return 0;
+        const int chunk = 20;
+        int layersOffset = BitConverter.ToInt32(lgb, chunk + 8);
+        int layerCount = BitConverter.ToInt32(lgb, chunk + 12);
+        long layerTable = chunk + (long)layersOffset;
+        if (layerCount < 0 || layerTable < 0 || layerTable + layerCount * 4L > lgb.Length) return 0;
+
+        // 先只读检查并记下要改的图层，全部合法后再写回，避免改到一半。
+        var edits = new List<(int CountAt, long Table, List<int> Kept)>();
+        int removed = 0;
+        for (int i = 0; i < layerCount; i++)
+        {
+            long layer = layerTable + BitConverter.ToInt32(lgb, (int)(layerTable + i * 4));
+            if (layer < 0 || layer + 0x10 > lgb.Length) return 0;
+            int instancesOffset = BitConverter.ToInt32(lgb, (int)layer + 8);
+            int instanceCount = BitConverter.ToInt32(lgb, (int)layer + 12);
+            long table = layer + instancesOffset;
+            if (instanceCount < 0 || table < 0 || table + instanceCount * 4L > lgb.Length) return 0;
+
+            List<int>? kept = null;
+            for (int j = 0; j < instanceCount; j++)
+            {
+                int relative = BitConverter.ToInt32(lgb, (int)(table + j * 4));
+                long instance = table + relative;
+                if (instance < 0 || instance + 0x34 > lgb.Length) return 0;
+                int type = BitConverter.ToInt32(lgb, (int)instance);
+                bool drop = (type == LgbEventNpc || type == LgbEventObject)
+                            && !rowExists(type, BitConverter.ToUInt32(lgb, (int)instance + 0x30));
+                if (drop && kept == null)
+                {
+                    kept = new List<int>(instanceCount);
+                    for (int k = 0; k < j; k++) kept.Add(BitConverter.ToInt32(lgb, (int)(table + k * 4)));
+                }
+                if (drop) removed++;
+                else kept?.Add(relative);
+            }
+            if (kept != null) edits.Add(((int)layer + 12, table, kept));
+        }
+
+        foreach (var (countAt, table, kept) in edits)
+        {
+            for (int k = 0; k < kept.Count; k++)
+                BitConverter.TryWriteBytes(lgb.AsSpan((int)(table + k * 4), 4), kept[k]);
+            BitConverter.TryWriteBytes(lgb.AsSpan(countAt, 4), kept.Count);
+        }
+        return removed;
+    }
+
     private static readonly Dictionary<string, byte> SqPackCategories = new(StringComparer.Ordinal)
     {
         ["common"] = 0x00, ["bgcommon"] = 0x01, ["bg"] = 0x02, ["cut"] = 0x03, ["chara"] = 0x04, ["shader"] = 0x05,

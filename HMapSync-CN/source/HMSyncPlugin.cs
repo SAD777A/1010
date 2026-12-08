@@ -397,7 +397,8 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         ex6Redirect = new Ex6ResourceRedirectService(hooks, sigScanner, log,
             isEx6Active: () => pendingEx6Load || EarlyAccessEx6.IsEx6StageBg(zoneLoad.ActiveStageBg),
             redirectBgCommon: () => config.Ex6RedirectBgCommon,
-            gameFileExists: dataManager.FileExists);
+            gameFileExists: dataManager.FileExists,
+            lgbRowExists: Ex6LgbRowExists);
         stateCapture.WeaponOverrideSupplier = () => hOutfits.GetWeaponOverride();
         stateApply.ApplyMonikerName = (idx, name, hideFc, hideName, hideTitle, hideStatus, redraw) => moniker.ApplyName(idx, name, hideFc, hideName, hideTitle, hideStatus, redraw);
         moniker.LocalPlayerIndex = () => { var lp = objectTable.LocalPlayer; return lp != null ? (int)lp.ObjectIndex : -1; };
@@ -845,6 +846,9 @@ public sealed class HMSyncPlugin : IDalamudPlugin
 
         framework.Update += OnFrameworkUpdate;
         ReloadEx6Assets();   // 启动时后台扫描 8.0 资产目录；钩子在扫描完成后的框架帧里启用
+        var legacyMusicCache = System.IO.Path.Combine(pluginInterface.ConfigDirectory.FullName, "ex6-music");   // 1.4.0.0 的曲子缓存，已并入 ex6-cache
+        if (System.IO.Directory.Exists(legacyMusicCache))
+            System.Threading.Tasks.Task.Run(() => { try { System.IO.Directory.Delete(legacyMusicCache, true); } catch { /* 游戏可能还开着旧文件，下次再删 */ } });
 
         // v0.7.448: if a prior session crashed with maps still auto-revealed, a pending-restore file exists.
         // Replay those restores once the discovery manager is live (deferred poll), then delete the file.
@@ -1480,14 +1484,22 @@ public sealed class HMSyncPlugin : IDalamudPlugin
     }
 
     // 按当前配置重新扫描 8.0 资产目录；未指定目录时在 Penumbra Mod 根目录下自动探测。
-    // 8.0 BGM 资产包里没有时从 Benchmark 读出，缓存在插件配置目录的 ex6-music 下。
+    // 8.0 BGM 资产包里没有时从 Benchmark 读出；它和过滤后的 LGB 都缓存在插件配置目录的 ex6-cache 下。
     private void ReloadEx6Assets()
         => ex6Redirect.StartReloadAsync(config.Ex6AssetsPath,
             string.IsNullOrWhiteSpace(config.Ex6AssetsPath) ? penumbraProbe.GetModDirectory() : null,
             config.Ex6BenchmarkPath,
-            System.IO.Path.Combine(pluginInterface.ConfigDirectory.FullName, "ex6-music"),
+            System.IO.Path.Combine(pluginInterface.ConfigDirectory.FullName, "ex6-cache"),
             config.Ex6MusicGain,
             RunOnMainThread);
+
+    // 8.0 LGB 里事件 NPC / 事件物体的基础 ID 在当前客户端表里是否存在（缺行的实例在扫描时被过滤掉，否则 NPC 生成时崩溃）。
+    private bool Ex6LgbRowExists(int instanceType, uint baseId) => instanceType switch
+    {
+        EarlyAccessEx6.LgbEventNpc => dataManager.GetExcelSheet<Lumina.Excel.Sheets.ENpcBase>().GetRowOrDefault(baseId) != null,
+        EarlyAccessEx6.LgbEventObject => dataManager.GetExcelSheet<Lumina.Excel.Sheets.EObj>().GetRowOrDefault(baseId) != null,
+        _ => true,
+    };
 
     private void AutoDetectEx6Assets()
     {

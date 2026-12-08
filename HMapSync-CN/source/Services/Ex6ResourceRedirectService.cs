@@ -118,7 +118,9 @@ public sealed unsafe class Ex6ResourceRedirectService : IDisposable
         public int BgCommonCount;
         public int MusicCount;              // 8.0 曲子（EarlyAccessEx6.Tracks）
         public int MusicFromBenchmarkCount; // 其中从 Benchmark 提取到缓存目录的
-        public string? MusicCachePrefixLower;   // Benchmark 曲子缓存目录，小写、/ 分隔、带尾斜杠
+        public string? CachePrefixLower;        // 插件缓存目录（Benchmark 曲子、过滤后的 LGB），小写、/ 分隔、带尾斜杠
+        public int StrippedLgbFileCount;    // 过滤过实例的 LGB 文件数
+        public int StrippedLgbInstanceCount; // 去掉的事件 NPC / 事件物体实例数
         public string? BenchmarkSqpack;         // 读取曲子用的 Benchmark sqpack 目录（指定或自动找到）
         public int SkippedLongPathCount;
         public int SkippedMappingCount;     // Penumbra 映射指向根目录之外或文件不存在
@@ -129,6 +131,7 @@ public sealed unsafe class Ex6ResourceRedirectService : IDisposable
     private readonly Func<bool> isEx6Active;
     private readonly Func<bool> redirectBgCommon;
     private readonly Func<string, bool> gameFileExists;
+    private readonly Func<int, uint, bool> lgbRowExists;
 
     private readonly Hook<GetResourceSyncPrototype>? getResourceSyncHook;
     private readonly Hook<GetResourceAsyncPrototype>? getResourceAsyncHook;
@@ -160,12 +163,13 @@ public sealed unsafe class Ex6ResourceRedirectService : IDisposable
     private bool hooksDisposed;
 
     public Ex6ResourceRedirectService(IGameInteropProvider interop, ISigScanner sigScanner, IPluginLog log,
-        Func<bool> isEx6Active, Func<bool> redirectBgCommon, Func<string, bool> gameFileExists)
+        Func<bool> isEx6Active, Func<bool> redirectBgCommon, Func<string, bool> gameFileExists, Func<int, uint, bool> lgbRowExists)
     {
         this.log = log;
         this.isEx6Active = isEx6Active;
         this.redirectBgCommon = redirectBgCommon;
         this.gameFileExists = gameFileExists;
+        this.lgbRowExists = lgbRowExists;
 
         try
         {
@@ -227,9 +231,10 @@ public sealed unsafe class Ex6ResourceRedirectService : IDisposable
     /// <summary>
     /// 后台扫描资产目录并替换快照。<paramref name="configuredRoot"/> 为空时在 <paramref name="penumbraModDir"/> 下自动探测。
     /// 扫描完成后经 <paramref name="runOnMainThread"/> 回到框架线程启停钩子；被后续扫描取代的结果直接丢弃。
-    /// 资产包里没有的 8.0 曲子从 <paramref name="benchmarkPath"/>（Benchmark 安装位置）读出，解压到 <paramref name="musicCacheDir"/>。
+    /// 资产包里没有的 8.0 曲子从 <paramref name="benchmarkPath"/>（Benchmark 安装位置）读出，解压到 <paramref name="cacheDir"/>；
+    /// 8.0 LGB 里引用当前客户端没有的 NPC / 事件物体时，过滤后的副本也写在这里。
     /// </summary>
-    public void StartReloadAsync(string? configuredRoot, string? penumbraModDir, string? benchmarkPath, string musicCacheDir,
+    public void StartReloadAsync(string? configuredRoot, string? penumbraModDir, string? benchmarkPath, string cacheDir,
         float musicGain, Action<Action> runOnMainThread)
     {
         int generation;
@@ -248,7 +253,7 @@ public sealed unsafe class Ex6ResourceRedirectService : IDisposable
                 var root = string.IsNullOrWhiteSpace(configuredRoot)
                     ? EarlyAccessEx6.FindAssetsRootUnderParent(penumbraModDir)
                     : EarlyAccessEx6.ResolveAssetsRoot(configuredRoot) ?? EarlyAccessEx6.FindAssetsRootUnderParent(configuredRoot);
-                result = BuildSnapshot(root, benchmarkPath, musicCacheDir, musicGain);
+                result = BuildSnapshot(root, benchmarkPath, cacheDir, musicGain);
             }
             catch (Exception ex)
             {
@@ -264,15 +269,16 @@ public sealed unsafe class Ex6ResourceRedirectService : IDisposable
             }
             log.Information("[HMSync] [EX6] 资产扫描完成：root=" + (result.Root ?? "<未找到>") + " ex6=" + result.Ex6Count
                 + " bgcommon=" + result.BgCommonCount + "（客户端没有 " + result.NewBgCommon.Count + "）BGM=" + result.MusicCount
-                + "（Benchmark " + result.MusicFromBenchmarkCount + "）超长跳过=" + result.SkippedLongPathCount
+                + "（Benchmark " + result.MusicFromBenchmarkCount + "）LGB 过滤=" + result.StrippedLgbFileCount + " 个文件 / "
+                + result.StrippedLgbInstanceCount + " 个实例 超长跳过=" + result.SkippedLongPathCount
                 + (result.FromPenumbraMeta ? " 索引=Penumbra 映射（跳过 " + result.SkippedMappingCount + "）" : " 索引=目录结构"));
             runOnMainThread(SyncHookState);
         });
     }
 
-    private Snapshot BuildSnapshot(string? root, string? benchmarkPath, string musicCacheDir, float musicGain)
+    private Snapshot BuildSnapshot(string? root, string? benchmarkPath, string cacheDir, float musicGain)
     {
-        var result = new Snapshot();
+        var result = new Snapshot { CachePrefixLower = ToPrefixLower(cacheDir) };
         if (root != null)
         {
             result.Root = root;
@@ -285,7 +291,8 @@ public sealed unsafe class Ex6ResourceRedirectService : IDisposable
                 IndexMusic(result, root);
             }
         }
-        IndexBenchmarkMusic(result, benchmarkPath, musicCacheDir, musicGain);
+        IndexBenchmarkMusic(result, benchmarkPath, cacheDir, musicGain);
+        StripMissingLgbInstances(result, cacheDir);
         foreach (var gamePath in result.Files.Keys)
         {
             if (gamePath.StartsWith("bg/ex6/", StringComparison.Ordinal)) result.Ex6Count++;
@@ -344,7 +351,6 @@ public sealed unsafe class Ex6ResourceRedirectService : IDisposable
         }
         target.BenchmarkSqpack = sqpack;
 
-        target.MusicCachePrefixLower = ToPrefixLower(cacheDir);
         foreach (var track in EarlyAccessEx6.Tracks)
         {
             if (target.Files.ContainsKey(track.GamePath)) continue;
@@ -374,6 +380,41 @@ public sealed unsafe class Ex6ResourceRedirectService : IDisposable
             int before = target.Files.Count;
             AddFile(target, track.GamePath, file);
             if (target.Files.Count > before) target.MusicFromBenchmarkCount++;
+        }
+    }
+
+    // 资产包的 bg/ex6 LGB 若引用当前客户端没有的 NPC / 事件物体（ENpcBase、EObj 缺行），进图后 NPC 生成时会崩溃。
+    // 逐个检查，需要过滤的写一份副本到缓存目录（内容相同就不重写）并改指向它；其余照旧读资产包。
+    private void StripMissingLgbInstances(Snapshot target, string cacheDir)
+    {
+        var lgbs = new List<KeyValuePair<string, string>>();
+        foreach (var entry in target.Files)
+            if (entry.Key.StartsWith("bg/ex6/", StringComparison.Ordinal) && entry.Key.EndsWith(".lgb", StringComparison.Ordinal))
+                lgbs.Add(entry);
+
+        foreach (var (gamePath, diskPath) in lgbs)
+        {
+            try
+            {
+                var data = File.ReadAllBytes(diskPath);
+                int removed = EarlyAccessEx6.StripMissingLgbInstances(data, lgbRowExists);
+                if (removed == 0) continue;
+                var file = Path.Combine(cacheDir, gamePath.Replace('/', Path.DirectorySeparatorChar));
+                if (!File.Exists(file) || !File.ReadAllBytes(file).AsSpan().SequenceEqual(data))
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                    var temp = file + ".tmp";
+                    File.WriteAllBytes(temp, data);
+                    File.Move(temp, file, overwrite: true);
+                }
+                AddFile(target, gamePath, file);
+                target.StrippedLgbFileCount++;
+                target.StrippedLgbInstanceCount += removed;
+            }
+            catch (Exception ex)
+            {
+                log.Warning(ex, "[HMSync] [EX6] 过滤 " + gamePath + " 失败，仍读资产包原文件。");
+            }
         }
     }
 
@@ -641,14 +682,14 @@ public sealed unsafe class Ex6ResourceRedirectService : IDisposable
             return false;
 
         var current = snapshot;
-        if (current.RootPrefixLower == null && current.MusicCachePrefixLower == null) return false;
+        if (current.RootPrefixLower == null && current.CachePrefixLower == null) return false;
 
         var path = Encoding.UTF8.GetString(fileName).Replace('\\', '/').ToLowerInvariant();
         if (current.RootPrefixLower is { } prefix && path.StartsWith(prefix, StringComparison.Ordinal))
             return EarlyAccessEx6.ShouldRedirect(path[prefix.Length..], inEx6Stage: true, redirectBgCommon: true);
-        // Benchmark 曲子的缓存目录只放 8.0 曲子。
-        if (current.MusicCachePrefixLower is { } musicPrefix && path.StartsWith(musicPrefix, StringComparison.Ordinal))
-            return EarlyAccessEx6.IsEx6MusicPath(path[musicPrefix.Length..]);
+        // 插件缓存目录按游戏路径存放 Benchmark 曲子与过滤后的 bg/ex6 LGB。
+        if (current.CachePrefixLower is { } cachePrefix && path.StartsWith(cachePrefix, StringComparison.Ordinal))
+            return EarlyAccessEx6.ShouldRedirect(path[cachePrefix.Length..], inEx6Stage: true, redirectBgCommon: true);
         return false;
     }
 

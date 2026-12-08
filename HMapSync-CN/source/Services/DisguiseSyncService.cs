@@ -2,6 +2,7 @@ namespace HMSync.Services;
 
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using Dalamud.Plugin.Services;
 using HMSync.Sync;
 using HMSync.Wire;
@@ -57,6 +58,29 @@ public sealed class DisguiseSyncService : IDisposable
     // dropped on despawn. HdmPuppetInfo carries ObjectIndex on spawn/broadcast; the move event does not, hence this map.
     private readonly Dictionary<int, int> localPuppets = new();
 
+    // CN port: HDM fires PuppetMoved once per DRIVEN FRAME while possessing (60-144 Hz, even standing still). Sent raw,
+    // that is 6-14x the player Hot lane and dominates relay egress, so the sender throttles to PuppetMoveIntervalMs and
+    // re-sends an unchanged transform only every PuppetMoveIdleResendMs. The newest throttled sample is kept per slot and
+    // flushed from the framework tick, so the final resting pose always goes out. Receivers interpolate (below).
+    private const long PuppetMoveIntervalMs = 50;
+    private const long PuppetMoveIdleResendMs = 1000;
+    private readonly Dictionary<int, PuppetMovePayload> pendingPuppetMoves = new();
+    private readonly Dictionary<int, (PuppetMovePayload Payload, long AtMs)> lastSentPuppetMoves = new();
+
+    // CN port: receiver-side smoothing for mirror puppets. Moves now arrive at ~20 Hz, so each sample becomes a lerp
+    // target over the observed arrival gap instead of a hard SetPosition (which would visibly step). Keyed by SubjectId;
+    // entries whose mirror is gone are dropped by the tick. Teleport-sized jumps snap.
+    private const float PuppetSnapDistance = 10f;
+    private sealed class PuppetLerp
+    {
+        public Vector3 From, To;
+        public float RotFrom, RotTo;
+        public long StartMs, LastArrivalMs;
+        public float DurationMs;
+        public bool Done;
+    }
+    private readonly Dictionary<string, PuppetLerp> mirrorPuppetLerps = new();
+
     public DisguiseSyncService(HdmIpc hdm, RelaySyncService relay, StateApplyService stateApply,
         IFramework framework, IPluginLog log, Func<ulong> localContentId)
     {
@@ -77,6 +101,7 @@ public sealed class DisguiseSyncService : IDisposable
         hdm.OnFreezeChanged += OnLocalFrozen;          // Freeze-anim: mirror the DM's per-actor freeze edge to peers
         // HDM (re)appeared mid-session → re-offer our full current state so peers catch up.
         hdm.OnHdmReady += BroadcastFullState;
+        framework.Update += OnFrameworkUpdate;
 
         // RECEIVER: wire → HDM drive.
         relay.OnDisguiseReceived += OnDisguiseReceived;
@@ -130,6 +155,8 @@ public sealed class DisguiseSyncService : IDisposable
     {
         var self = RefreshSelfCid();
         localPuppets.Remove(slot);
+        pendingPuppetMoves.Remove(slot);
+        lastSentPuppetMoves.Remove(slot);
         // b189: despawn is now EXPLICIT (Despawn flag), not inferred from Kind==0 - a blank spawn and a guise-revert
         // are also Kind 0 on a puppet subject, and neither is a despawn. Only this path sets the flag.
         var payload = BuildDisguise(PuppetSubject(self, slot), self, new HdmDisguiseAtom { Kind = 0 });
@@ -143,12 +170,75 @@ public sealed class DisguiseSyncService : IDisposable
         // Read the puppet's live resolved locomotion timeline so peers animate the mirror instead of sliding it.
         // slot→objectIndex from the spawn map; 0 (idle) if not yet tracked (self-corrects once the spawn registers).
         ushort anim = localPuppets.TryGetValue(slot, out var objIdx) ? stateApply.ReadLocomotionTimeline(objIdx) : (ushort)0;
-        _ = relay.SendPuppetMove(new PuppetMovePayload
+        var payload = new PuppetMovePayload
         {
             SubjectId = PuppetSubject(self, slot), SenderContentId = self,
             X = x, Y = y, Z = z, Rot = rot,
             Anim = anim,
-        });
+        };
+        pendingPuppetMoves[slot] = payload;
+        TrySendPendingPuppetMove(slot, Environment.TickCount64);
+    }
+
+    // Sends the newest pending sample for a slot if the throttle window has passed. An unchanged transform is only
+    // re-sent as a slow keepalive. Framework thread only.
+    private void TrySendPendingPuppetMove(int slot, long nowMs)
+    {
+        if (!pendingPuppetMoves.TryGetValue(slot, out var p)) return;
+        if (lastSentPuppetMoves.TryGetValue(slot, out var last))
+        {
+            long elapsed = nowMs - last.AtMs;
+            if (elapsed < PuppetMoveIntervalMs) return;
+            if (SamePuppetTransform(last.Payload, p) && elapsed < PuppetMoveIdleResendMs)
+            {
+                pendingPuppetMoves.Remove(slot);   // nothing new; the receiver already holds this pose
+                return;
+            }
+        }
+        pendingPuppetMoves.Remove(slot);
+        lastSentPuppetMoves[slot] = (p, nowMs);
+        _ = relay.SendPuppetMove(p);
+    }
+
+    private static bool SamePuppetTransform(PuppetMovePayload a, PuppetMovePayload b) =>
+        a.Anim == b.Anim
+        && MathF.Abs(a.X - b.X) < 0.005f && MathF.Abs(a.Y - b.Y) < 0.005f && MathF.Abs(a.Z - b.Z) < 0.005f
+        && MathF.Abs(a.Rot - b.Rot) < 0.005f;
+
+    private readonly List<int> puppetMoveFlushScratch = new();
+    private readonly List<string> puppetLerpDropScratch = new();
+
+    // Framework tick: flush throttled puppet samples (sender) and advance mirror-puppet interpolation (receiver).
+    private void OnFrameworkUpdate(IFramework fw)
+    {
+        long now = Environment.TickCount64;
+        if (pendingPuppetMoves.Count > 0)
+        {
+            puppetMoveFlushScratch.Clear();
+            puppetMoveFlushScratch.AddRange(pendingPuppetMoves.Keys);
+            foreach (var slot in puppetMoveFlushScratch) TrySendPendingPuppetMove(slot, now);
+        }
+
+        if (mirrorPuppetLerps.Count == 0) return;
+        puppetLerpDropScratch.Clear();
+        foreach (var (subject, lerp) in mirrorPuppetLerps)
+        {
+            if (!mirrorPuppets.TryGetValue(subject, out var li)) { puppetLerpDropScratch.Add(subject); continue; }
+            if (lerp.Done) continue;
+            float t = LerpProgress(lerp, now);
+            var pos = Vector3.Lerp(lerp.From, lerp.To, t);
+            hdm.MovePuppet(li, pos.X, pos.Y, pos.Z, LerpAngle(lerp.RotFrom, lerp.RotTo, t));
+            if (t >= 1f) lerp.Done = true;
+        }
+        foreach (var subject in puppetLerpDropScratch) mirrorPuppetLerps.Remove(subject);
+    }
+
+    private static float LerpAngle(float a, float b, float t)
+    {
+        float d = b - a;
+        while (d > MathF.PI) d -= 2 * MathF.PI;
+        while (d < -MathF.PI) d += 2 * MathF.PI;
+        return a + d * t;
     }
 
     // Bug B: the DM's own body just became hidden/visible (possession start/release, or the "hide me while driving"
@@ -290,12 +380,46 @@ public sealed class DisguiseSyncService : IDisposable
         {
             if (mirrorPuppets.TryGetValue(p.SubjectId, out var li))
             {
-                hdm.MovePuppet(li, p.X, p.Y, p.Z, p.Rot);
+                QueueMirrorPuppetMove(p.SubjectId, li, p);
                 stateApply.DriveMirrorLocomotion(li, p.Anim);   // animate the mirror so it walks/runs instead of sliding
             }
             // unknown subject (move before spawn) → drop; self-corrects on the next move after the DisguiseUpdate lands
         });
     }
+
+    // CN port: start a lerp from the mirror's current interpolated pose to the new sample over the observed arrival gap
+    // (clamped 16-200 ms), so both throttled (~20 Hz) and legacy per-frame senders look smooth. First sample or a
+    // teleport-sized jump snaps. Framework thread only.
+    private void QueueMirrorPuppetMove(string subject, int li, PuppetMovePayload p)
+    {
+        long now = Environment.TickCount64;
+        var target = new Vector3(p.X, p.Y, p.Z);
+        if (!mirrorPuppetLerps.TryGetValue(subject, out var lerp)
+            || Vector3.Distance(CurrentLerpPos(lerp, now), target) > PuppetSnapDistance)
+        {
+            hdm.MovePuppet(li, p.X, p.Y, p.Z, p.Rot);
+            mirrorPuppetLerps[subject] = new PuppetLerp
+            {
+                From = target, To = target, RotFrom = p.Rot, RotTo = p.Rot,
+                StartMs = now, LastArrivalMs = now, DurationMs = 0, Done = true,
+            };
+            return;
+        }
+        float gap = Math.Clamp(now - lerp.LastArrivalMs, 16, 200);
+        lerp.From = CurrentLerpPos(lerp, now);
+        lerp.RotFrom = CurrentLerpRot(lerp, now);
+        lerp.To = target;
+        lerp.RotTo = p.Rot;
+        lerp.StartMs = now;
+        lerp.LastArrivalMs = now;
+        lerp.DurationMs = gap;
+        lerp.Done = false;
+    }
+
+    private static float LerpProgress(PuppetLerp l, long now) =>
+        l.Done || l.DurationMs <= 0 ? 1f : Math.Clamp((now - l.StartMs) / l.DurationMs, 0f, 1f);
+    private static Vector3 CurrentLerpPos(PuppetLerp l, long now) => Vector3.Lerp(l.From, l.To, LerpProgress(l, now));
+    private static float CurrentLerpRot(PuppetLerp l, long now) => LerpAngle(l.RotFrom, l.RotTo, LerpProgress(l, now));
 
     // Bug B: a remote DM's own-body hide bit arrived. Suppress (Alpha 0) or restore their own-body mirror. Kept in
     // StateApplyService (it owns the per-frame re-assert + the object-table resolve + unsafe Character* access). The set
@@ -439,6 +563,9 @@ public sealed class DisguiseSyncService : IDisposable
             lastFrozenOwnBody.Clear();
             lastFrozenPuppet.Clear();
             localPuppets.Clear();
+            pendingPuppetMoves.Clear();
+            lastSentPuppetMoves.Clear();
+            mirrorPuppetLerps.Clear();
         });
     }
 
@@ -506,6 +633,7 @@ public sealed class DisguiseSyncService : IDisposable
         try { hdm.OnOwnBodyHidden -= OnLocalOwnBodyHidden; } catch { }
         try { hdm.OnFreezeChanged -= OnLocalFrozen; } catch { }
         try { hdm.OnHdmReady -= BroadcastFullState; } catch { }
+        try { framework.Update -= OnFrameworkUpdate; } catch { }
         try { relay.OnDisguiseReceived -= OnDisguiseReceived; } catch { }
         try { relay.OnActionPulseReceived -= OnActionPulseReceived; } catch { }
         try { relay.OnPuppetMoveReceived -= OnPuppetMoveReceived; } catch { }
