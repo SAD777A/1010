@@ -131,9 +131,13 @@ public sealed unsafe class CarpetService
         else Enable();
     }
 
+    // 开启前回调（插件用来关掉自由飞行：两者都每帧改写角色位置，同时开会互相拉扯）。
+    public Action? Enabling { get; set; }
+
     public void Enable()
     {
         if (On) return;
+        Enabling?.Invoke();
         On = true;
         havePos = false;
         if (!subscribed)

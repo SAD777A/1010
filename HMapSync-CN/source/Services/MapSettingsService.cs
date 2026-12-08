@@ -1033,6 +1033,13 @@ public unsafe class MapSettingsService
     public void EnsureCategoryParsed(string cat, IReadOnlyList<uint> ttIds)
     {
         if (string.IsNullOrEmpty(cat)) return;
+        if (cat == EarlyAccessEx6.BgmChip)
+        {
+            // 8.0 抢先曲目是固定清单（Benchmark 曲子顶替的客户端原曲 id），不解析地图、不写缓存，
+            // 也不并入 learnedTrackName，免得这些 id 在其他分类里被改名。只在 8.0 地图内由重定向换成新曲。
+            categoryTracks.TryAdd(cat, EarlyAccessEx6.Tracks.ToDictionary(t => t.BgmId, t => t.TitleZh));
+            return;
+        }
         if (!categoryParseStarted.TryAdd(cat, 1)) return;   // already parsing / parsed this session
         var idsCopy = ttIds.ToArray();                       // snapshot: the UI list may change; the thread owns this copy
         EnsureBgmWatchdog();   // b312

@@ -238,6 +238,180 @@ public class EarlyAccessEx6Tests
     public void ShouldRedirect_MissingBgCommonIgnoresToggle(string path, bool inStage, bool bgCommon, bool expected)
         => Assert.Equal(expected, EarlyAccessEx6.ShouldRedirect(path, inStage, bgCommon, missingFromGame: true));
 
+    // 8.0 曲子顶替客户端原曲：只在 8.0 地图内重定向，与 bgcommon 开关无关；清单外的 music/ 路径不动。
+    [Theory]
+    [InlineData("music/ffxiv/bgm_field_gri_01.scd", true, false, true)]
+    [InlineData("music/ffxiv/bgm_system_chara.scd", true, true, true)]
+    [InlineData("music/ffxiv/bgm_field_gri_01.scd", false, true, false)]
+    [InlineData("music/ffxiv/bgm_field_gri_06.scd", true, true, false)]
+    [InlineData("music/ex5/bgm_ex5_field_01.scd", true, true, false)]
+    public void ShouldRedirect_Ex6MusicOnlyInsideEx6(string path, bool inStage, bool bgCommon, bool expected)
+        => Assert.Equal(expected, EarlyAccessEx6.ShouldRedirect(path, inStage, bgCommon));
+
+    // ── Benchmark SqPack ───────────────────────────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData("music/ffxiv/bgm_field_gri_01.scd", "ffxiv/0c0000.win32")]
+    [InlineData("music/ex2/bgm_ex2_field_01.scd", "ex2/0c0200.win32")]
+    [InlineData("bg/ex6/01_vsl_v7/twn/v7t1/level/v7t1.lvb", "ex6/020600.win32")]
+    [InlineData("exd/root.exl", "ffxiv/0a0000.win32")]
+    [InlineData("unknown/a.bin", null)]
+    [InlineData("music", null)]
+    public void SqPackFileStem_MapsCategoryAndExpansion(string path, string? expected)
+        => Assert.Equal(expected, EarlyAccessEx6.SqPackFileStem(path));
+
+    [Fact]
+    public void ComputeIndex2Hash_MatchesLuminaCrc()
+    {
+        const string path = "music/ffxiv/bgm_field_gri_01.scd";
+        Assert.Equal(Lumina.Misc.Crc32.Get(Encoding.UTF8.GetBytes(path)), EarlyAccessEx6.ComputeIndex2Hash(path));
+    }
+
+    // 合成一个最小 SqPack：一个文件由“未压缩块 + deflate 块”组成，按 index2 → dat 读回。
+    [Fact]
+    public void ReadSqPackFile_ReadsStandardFileAcrossBlocks()
+    {
+        const string gamePath = "music/ffxiv/bgm_test.scd";
+        var part1 = Enumerable.Range(0, 300).Select(i => (byte)i).ToArray();
+        var part2 = Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat("SEDBSSCF", 200)));
+        var dir = Directory.CreateTempSubdirectory("hms-sqpack-");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(dir.FullName, "ffxiv"));
+            const int fileOffset = 0x80;   // index2 里的偏移按 128 字节对齐
+            byte[] compressed;
+            using (var ms = new MemoryStream())
+            {
+                using (var deflate = new System.IO.Compression.DeflateStream(ms, System.IO.Compression.CompressionLevel.Optimal, true))
+                    deflate.Write(part2);
+                compressed = ms.ToArray();
+            }
+
+            var dat = new MemoryStream();
+            var w = new BinaryWriter(dat);
+            dat.Position = fileOffset;
+            const int headerSize = 0x80;
+            int block1Offset = 16 + part1.Length;
+            w.Write(headerSize); w.Write(2); w.Write(part1.Length + part2.Length); w.Write(0); w.Write(0); w.Write(2);
+            w.Write(0u); w.Write((ushort)part1.Length); w.Write((ushort)part1.Length);
+            w.Write((uint)block1Offset); w.Write((ushort)compressed.Length); w.Write((ushort)part2.Length);
+            dat.Position = fileOffset + headerSize;
+            w.Write(16); w.Write(0); w.Write(32000); w.Write(part1.Length); w.Write(part1);
+            w.Write(16); w.Write(0); w.Write(compressed.Length); w.Write(part2.Length); w.Write(compressed);
+            File.WriteAllBytes(Path.Combine(dir.FullName, "ffxiv", "0c0000.win32.dat1"), dat.ToArray());
+
+            var index = new byte[0x400 + 0x20 + 16];
+            BitConverter.TryWriteBytes(index.AsSpan(0x0C), 0x400);
+            BitConverter.TryWriteBytes(index.AsSpan(0x400 + 8), 0x420);
+            BitConverter.TryWriteBytes(index.AsSpan(0x400 + 12), 16);
+            BitConverter.TryWriteBytes(index.AsSpan(0x420), 0x12345678u);   // 无关条目
+            BitConverter.TryWriteBytes(index.AsSpan(0x428), EarlyAccessEx6.ComputeIndex2Hash(gamePath));
+            BitConverter.TryWriteBytes(index.AsSpan(0x42C), (uint)(fileOffset / 8) | (1u << 1));
+            File.WriteAllBytes(Path.Combine(dir.FullName, "ffxiv", "0c0000.win32.index2"), index);
+
+            var data = EarlyAccessEx6.ReadSqPackFile(dir.FullName, gamePath);
+            Assert.NotNull(data);
+            Assert.Equal(part1.Concat(part2).ToArray(), data);
+            Assert.Null(EarlyAccessEx6.ReadSqPackFile(dir.FullName, "music/ffxiv/missing.scd"));
+        }
+        finally
+        {
+            dir.Delete(true);
+        }
+    }
+
+    // 最小单声音 SCD：offsets 头在 0x30，+0x20 处是唯一声音条目的指针，条目 +8 是音量。
+    private static byte[] MakeScd(float volume, ushort soundCount = 1)
+    {
+        var scd = new byte[0x200];
+        "SEDBSSCF"u8.CopyTo(scd);
+        BitConverter.TryWriteBytes(scd.AsSpan(0x0E), (ushort)0x30);
+        BitConverter.TryWriteBytes(scd.AsSpan(0x30), soundCount);
+        BitConverter.TryWriteBytes(scd.AsSpan(0x50), 0x120);
+        BitConverter.TryWriteBytes(scd.AsSpan(0x128), volume);
+        return scd;
+    }
+
+    [Fact]
+    public void ScaleScdVolume_MultipliesAndClamps()
+    {
+        var scd = MakeScd(0.615f);
+        Assert.True(EarlyAccessEx6.ScaleScdVolume(scd, 2f));
+        Assert.Equal(1.23f, BitConverter.ToSingle(scd, 0x128), 3);
+
+        var loud = MakeScd(3f);
+        Assert.True(EarlyAccessEx6.ScaleScdVolume(loud, 4f));
+        Assert.Equal(8f, BitConverter.ToSingle(loud, 0x128));
+    }
+
+    [Fact]
+    public void ScaleScdVolume_LeavesUnexpectedFilesAlone()
+    {
+        var unity = MakeScd(0.5f);
+        Assert.False(EarlyAccessEx6.ScaleScdVolume(unity, 1f));
+        var multi = MakeScd(0.5f, soundCount: 2);
+        Assert.False(EarlyAccessEx6.ScaleScdVolume(multi, 2f));
+        var odd = MakeScd(12f);
+        Assert.False(EarlyAccessEx6.ScaleScdVolume(odd, 2f));
+        var notScd = MakeScd(0.5f);
+        notScd[0] = (byte)'X';
+        Assert.False(EarlyAccessEx6.ScaleScdVolume(notScd, 2f));
+        Assert.Equal(0.5f, BitConverter.ToSingle(multi, 0x128));
+    }
+
+    [Fact]
+    public void ResolveBenchmarkSqpack_AcceptsAnyLevelButRequiresEx6()
+    {
+        var dir = Directory.CreateTempSubdirectory("hms-bench-");
+        try
+        {
+            var sqpack = Path.Combine(dir.FullName, "game", "sqpack");
+            Directory.CreateDirectory(Path.Combine(sqpack, "ffxiv"));
+            File.WriteAllBytes(Path.Combine(sqpack, "ffxiv", "0c0000.win32.index2"), new byte[16]);
+            var exe = Path.Combine(dir.FullName, "bench.exe");
+            File.WriteAllBytes(exe, Array.Empty<byte>());
+
+            Assert.Null(EarlyAccessEx6.ResolveBenchmarkSqpack(dir.FullName));   // 没有 ex6：7.x 客户端
+            Directory.CreateDirectory(Path.Combine(sqpack, "ex6"));
+
+            var expected = Path.GetFullPath(sqpack);
+            Assert.Equal(expected, EarlyAccessEx6.ResolveBenchmarkSqpack(dir.FullName));
+            Assert.Equal(expected, EarlyAccessEx6.ResolveBenchmarkSqpack("\"" + dir.FullName + "\\\""));
+            Assert.Equal(expected, EarlyAccessEx6.ResolveBenchmarkSqpack(Path.Combine(dir.FullName, "game")));
+            Assert.Equal(expected, EarlyAccessEx6.ResolveBenchmarkSqpack(sqpack));
+            Assert.Equal(expected, EarlyAccessEx6.ResolveBenchmarkSqpack(Path.Combine(sqpack, "ffxiv")));
+            Assert.Equal(expected, EarlyAccessEx6.ResolveBenchmarkSqpack(exe));
+            Assert.Null(EarlyAccessEx6.ResolveBenchmarkSqpack("  "));
+        }
+        finally
+        {
+            dir.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void IsEx6MusicPath_MatchesTrackListOnly()
+    {
+        foreach (var t in EarlyAccessEx6.Tracks) Assert.True(EarlyAccessEx6.IsEx6MusicPath(t.GamePath));
+        Assert.False(EarlyAccessEx6.IsEx6MusicPath("music/ffxiv/BGM_Field_Gri_01.scd"));   // 需已规范化（小写）
+        Assert.False(EarlyAccessEx6.IsEx6MusicPath("bg/ex6/music/ffxiv/bgm_field_gri_01.scd"));
+        Assert.Equal(EarlyAccessEx6.Tracks.Length, EarlyAccessEx6.Tracks.Select(t => t.BgmId).Distinct().Count());
+    }
+
+    [Fact]
+    public void CollectPenumbraFileMap_KeepsEx6MusicOnly()
+    {
+        const string meta = """
+            { "FileVersion": 4, "DefaultData": { "Files": {
+              "music/ffxiv/BGM_Field_Gri_02.scd": "files\\music\\ffxiv\\bgm_field_gri_02.scd",
+              "music/ffxiv/bgm_town_01.scd": "files\\music\\ffxiv\\bgm_town_01.scd"
+            } } }
+            """;
+        var map = EarlyAccessEx6.CollectPenumbraFileMap(new[] { meta });
+        Assert.Single(map);
+        Assert.Equal("files/music/ffxiv/bgm_field_gri_02.scd", map["music/ffxiv/bgm_field_gri_02.scd"]);
+    }
+
     // Penumbra 新格式：DefaultData 与各分组选项的 Files 都计入，后出现的覆盖先出现的；替代项保留映射目标。
     [Fact]
     public void CollectPenumbraFileMap_ReadsMetaV4DefaultAndGroups()
@@ -370,10 +544,12 @@ public class EarlyAccessEx6Tests
         => Assert.Equal(expected, EarlyAccessEx6.MissingFileSubstitute(gamePath));
 
     [Theory]
-    [InlineData(0x06000002u, "bg/ex5/02_ykt_y6/dun/y6d1/grass/grass_zone_data.gzd", 0x05000002u)]
-    [InlineData(0x06000002u, "bg/ffxiv/sea_s1/fld/s1f1/level/s1f1.lvb", 0x00000002u)]
-    [InlineData(0x06AB0002u, "bg/ex1/01_roc_r2/fld/r2f1/x.gzd", 0x01AB0002u)]
-    public void WithExpansionOf_ReplacesTopByteOnly(uint category, string path, uint expected)
+    [InlineData(0x06010002u, "bg/ex5/02_ykt_y6/dun/y6d1/grass/grass_zone_data.gzd", 0x05020002u)]   // v7f1 草地分区，分块 1 → 2
+    [InlineData(0x06020002u, "bg/ex5/02_ykt_y6/dun/y6d1/grass/grass_zone_data.gzd", 0x05020002u)]
+    [InlineData(0x06AB0002u, "bg/ffxiv/sea_s1/fld/s1f1/level/s1f1.lvb", 0x00AB0002u)]   // 非 exN：分块不变
+    [InlineData(0x06AB0002u, "bg/ex1/01_roc_r2/fld/r2f1/x.gzd", 0x01010002u)]
+    [InlineData(0x06AB0002u, "bg/ex3/x.gzd", 0x03AB0002u)]                             // 没有 NN_ 段：分块不变
+    public void WithExpansionOf_SetsExpansionAndChunk(uint category, string path, uint expected)
         => Assert.Equal(expected, EarlyAccessEx6.WithExpansionOf(category, path));
 
     // ── ResolveAssetsRoot / FindAssetsRootUnderParent ────────────────────────────────────────

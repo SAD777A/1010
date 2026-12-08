@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 
@@ -174,14 +175,46 @@ public static class EarlyAccessEx6
         return false;
     }
 
+    // ── 8.0 BGM ────────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Benchmark 的 8.0 曲子借用的客户端 BGM 路径（BenchmarkCutSceneTable 的 BGM 列：过场 00810~00840 → BGM 8~12），
+    /// 以及角色创建曲（BGM 4）。资产包里放同名文件，只在 8.0 地图内改读，离开后恢复客户端原曲。
+    /// </summary>
+    public sealed record Ex6Track(uint BgmId, string GamePath, string TitleZh);
+
+    /// <summary>音乐浏览器里列出 <see cref="Tracks"/> 的分类键（与地图分类同名，标签为「8.0 抢先」）。</summary>
+    public const string BgmChip = "Evercold";
+
+    public static readonly Ex6Track[] Tracks =
+    {
+        new(8, "music/ffxiv/bgm_field_gri_01.scd", "Benchmark 过场 1（benchm00810）"),
+        new(9, "music/ffxiv/bgm_field_gri_02.scd", "Benchmark 过场 2（benchm00815）"),
+        new(10, "music/ffxiv/bgm_field_gri_03.scd", "Benchmark 过场 3（benchm00820）"),
+        new(11, "music/ffxiv/bgm_field_gri_04.scd", "Benchmark 过场 4（benchm00830）"),
+        new(12, "music/ffxiv/bgm_field_gri_05.scd", "Benchmark 过场 5（benchm00840）"),
+        new(4, "music/ffxiv/bgm_system_chara.scd", "Benchmark 角色创建"),
+    };
+
+    /// <summary>已规范化的游戏路径是否为 <see cref="Tracks"/> 中的 8.0 曲子。</summary>
+    public static bool IsEx6MusicPath(string normalizedGamePath)
+    {
+        if (!normalizedGamePath.StartsWith("music/", StringComparison.Ordinal)) return false;
+        foreach (var t in Tracks)
+            if (t.GamePath == normalizedGamePath) return true;
+        return false;
+    }
+
     /// <summary>
     /// 已规范化的游戏路径是否应改读散装文件。<c>bg/ex6/</c> 在 7.x 客户端里不存在，始终重定向。
     /// <c>bgcommon/</c> 与老地图共用，只在 8.0 地图内重定向：客户端里没有的（<paramref name="missingFromGame"/>，
     /// 8.0 新增的环境、部件等）总是重定向，缺了它们游戏会崩溃；客户端已有的同名文件只在开关打开时替换。
+    /// 8.0 曲子（<see cref="IsEx6MusicPath"/>）顶替的是客户端原曲，只在 8.0 地图内重定向，不受开关影响。
     /// </summary>
     public static bool ShouldRedirect(string normalizedGamePath, bool inEx6Stage, bool redirectBgCommon, bool missingFromGame = false)
     {
         if (normalizedGamePath.StartsWith("bg/ex6/", StringComparison.Ordinal)) return true;
+        if (IsEx6MusicPath(normalizedGamePath)) return inEx6Stage;
         return inEx6Stage && (redirectBgCommon || missingFromGame)
             && normalizedGamePath.StartsWith("bgcommon/", StringComparison.Ordinal);
     }
@@ -203,22 +236,30 @@ public static class EarlyAccessEx6
     }
 
     /// <summary>
-    /// 按游戏路径改写资源分类 ID 的扩展号（第 4 字节）。<c>bg/exN/</c> 为 N，<c>bg/ffxiv/</c> 等其余路径为 0。
-    /// 只改路径不改分类时，读取仍按原扩展号找 SqPack。
+    /// 按游戏路径改写资源分类 ID 的扩展号（第 4 字节）与分块号（第 3 字节），读取时据此找 SqPack 文件。
+    /// <c>bg/exN/</c> 的扩展号为 N，分块号取第三段开头的两位数字（如 <c>02_ykt_y6</c> → 2）；
+    /// <c>bg/ffxiv/</c> 等其余路径扩展号为 0、分块号不变。只改路径不改分类时，读取仍按原 SqPack 找文件：
+    /// v7f1（分块 1）的草地分区换成 <c>02_ykt_y6</c> 下的空分区后，若分块仍是 1 就会去 020501 里找而加载失败。
     /// </summary>
     public static uint WithExpansionOf(uint categoryId, string normalizedGamePath)
     {
         uint expansion = 0;
+        uint chunk = (categoryId >> 16) & 0xFF;
         if (normalizedGamePath.Length > 6 && normalizedGamePath.StartsWith("bg/ex", StringComparison.Ordinal)
             && char.IsAsciiDigit(normalizedGamePath[5]) && normalizedGamePath[6] == '/')
+        {
             expansion = (uint)(normalizedGamePath[5] - '0');
-        return (categoryId & 0x00FFFFFFu) | (expansion << 24);
+            if (normalizedGamePath.Length > 10 && char.IsAsciiDigit(normalizedGamePath[7]) && char.IsAsciiDigit(normalizedGamePath[8])
+                && normalizedGamePath[9] == '_')
+                chunk = (uint)((normalizedGamePath[7] - '0') * 10 + (normalizedGamePath[8] - '0'));
+        }
+        return (categoryId & 0x0000FFFFu) | (chunk << 16) | (expansion << 24);
     }
 
     /// <summary>
     /// 从 Penumbra Mod 描述（新格式 <c>meta.json</c> 的 DefaultData / Groups，旧格式 <c>default_mod.json</c> 与
     /// <c>group_*.json</c>）收集“游戏路径 → Mod 内相对路径”映射，所有分组选项都计入，后出现的覆盖先出现的。
-    /// 只保留 <c>bg/ex6/</c> 与 <c>bgcommon/</c>。返回已规范化的游戏路径；一条映射都没有时返回空字典。
+    /// 只保留 <c>bg/ex6/</c>、<c>bgcommon/</c> 与 8.0 曲子（<see cref="Tracks"/>）。返回已规范化的游戏路径；一条映射都没有时返回空字典。
     /// </summary>
     public static Dictionary<string, string> CollectPenumbraFileMap(IEnumerable<string> jsonTexts)
     {
@@ -250,7 +291,8 @@ public static class EarlyAccessEx6
                     if (file.Value.ValueKind != JsonValueKind.String) continue;
                     var gamePath = NormalizeGamePath(file.Name);
                     if (!gamePath.StartsWith("bg/ex6/", StringComparison.Ordinal)
-                        && !gamePath.StartsWith("bgcommon/", StringComparison.Ordinal)) continue;
+                        && !gamePath.StartsWith("bgcommon/", StringComparison.Ordinal)
+                        && !IsEx6MusicPath(gamePath)) continue;
                     var relative = file.Value.GetString();
                     if (!string.IsNullOrWhiteSpace(relative)) map[gamePath] = relative.Replace('\\', '/');
                 }
@@ -275,6 +317,210 @@ public static class EarlyAccessEx6
         Array.Sort(groups, StringComparer.OrdinalIgnoreCase);
         list.AddRange(groups);
         return list;
+    }
+
+    // ── Benchmark SqPack ────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// 把用户给的 Benchmark 位置解析为其 <c>game/sqpack</c> 目录。可以是安装目录、<c>game</c>、<c>sqpack</c>、
+    /// <c>sqpack/ffxiv</c> 或 exe 本身。要求带 <c>ex6</c> 子目录，避免误把 7.x 客户端的同名原曲当成 8.0 曲子。
+    /// </summary>
+    public static string? ResolveBenchmarkSqpack(string? inputPath)
+    {
+        if (string.IsNullOrWhiteSpace(inputPath)) return null;
+        var path = inputPath.Trim().Trim('"').TrimEnd('\\', '/');
+        if (path.Length == 0) return null;
+        try
+        {
+            var dir = File.Exists(path) ? Path.GetDirectoryName(path) : path;
+            if (string.IsNullOrEmpty(dir)) return null;
+            var candidates = new[]
+            {
+                dir, Path.Combine(dir, "sqpack"), Path.Combine(dir, "game", "sqpack"), Path.GetDirectoryName(dir) ?? "",
+            };
+            foreach (var c in candidates)
+            {
+                if (c.Length == 0) continue;
+                if (File.Exists(Path.Combine(c, "ffxiv", "0c0000.win32.index2")) && Directory.Exists(Path.Combine(c, "ex6")))
+                    return Path.GetFullPath(c);
+            }
+        }
+        catch (Exception) { }   // 非法路径字符、无权限等，按“未找到”处理
+        return null;
+    }
+
+    /// <summary>
+    /// 在 <paramref name="searchRoots"/> 下按层（最多 <paramref name="maxDepth"/> 层、共 <paramref name="maxDirectories"/> 个目录）
+    /// 找 Benchmark，返回第一个解析出的 sqpack 目录。跳过系统目录与隐藏目录，读不了的目录直接忽略。
+    /// </summary>
+    public static string? FindBenchmarkSqpack(IEnumerable<string> searchRoots, int maxDepth = 3, int maxDirectories = 20000)
+    {
+        var queue = new Queue<(string Dir, int Depth)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var root in searchRoots)
+            if (!string.IsNullOrWhiteSpace(root) && Directory.Exists(root) && seen.Add(Path.GetFullPath(root)))
+                queue.Enqueue((Path.GetFullPath(root), 0));
+
+        int visited = 0;
+        var options = new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.Hidden | FileAttributes.System };
+        while (queue.Count > 0 && visited < maxDirectories)
+        {
+            var (dir, depth) = queue.Dequeue();
+            visited++;
+            if (ResolveBenchmarkSqpack(dir) is { } found) return found;
+            if (depth >= maxDepth) continue;
+            IEnumerable<string> children;
+            try { children = new List<string>(Directory.EnumerateDirectories(dir, "*", options)); }
+            catch (Exception) { continue; }
+            foreach (var child in children)
+            {
+                var name = Path.GetFileName(child);
+                if (SkippedSearchFolders.Contains(name) || !seen.Add(child)) continue;
+                queue.Enqueue((child, depth + 1));
+            }
+        }
+        return null;
+    }
+
+    private static readonly HashSet<string> SkippedSearchFolders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Windows", "$Recycle.Bin", "System Volume Information", "ProgramData", "Recovery", "PerfLogs",
+        "node_modules", ".git", "AppData", "WinSxS", "sqpack",
+    };
+
+    /// <summary>
+    /// 把单声音 SCD 的声音条目音量（混音系数，位于条目 +8 的 float）乘以 <paramref name="gain"/>，结果限制在 0~8，
+    /// 原地修改并返回是否改动。只处理 <c>offsets 头 +0x20</c> 处恰好一个条目指针、原音量在 (0, 4] 的文件，其余原样不动。
+    /// 8.0 曲子的音频块按文件绝对偏移加扰，改头部这 4 字节不影响音频数据。
+    /// </summary>
+    public static bool ScaleScdVolume(byte[] scd, float gain)
+    {
+        if (scd.Length < 0x40 || gain <= 0f || float.IsNaN(gain) || Math.Abs(gain - 1f) < 0.001f) return false;
+        if (!scd.AsSpan(0, 8).SequenceEqual("SEDBSSCF"u8)) return false;
+        int offsetsHeader = BitConverter.ToUInt16(scd, 0x0E);
+        if (offsetsHeader + 0x24 > scd.Length || BitConverter.ToUInt16(scd, offsetsHeader) != 1) return false;
+        int entry = BitConverter.ToInt32(scd, offsetsHeader + 0x20);
+        if (entry <= 0 || entry + 12 > scd.Length) return false;
+        float volume = BitConverter.ToSingle(scd, entry + 8);
+        if (!(volume > 0f && volume <= 4f)) return false;
+        var scaled = Math.Clamp(volume * gain, 0f, 8f);
+        BitConverter.TryWriteBytes(scd.AsSpan(entry + 8, 4), scaled);
+        return true;
+    }
+
+    private static readonly Dictionary<string, byte> SqPackCategories = new(StringComparer.Ordinal)
+    {
+        ["common"] = 0x00, ["bgcommon"] = 0x01, ["bg"] = 0x02, ["cut"] = 0x03, ["chara"] = 0x04, ["shader"] = 0x05,
+        ["ui"] = 0x06, ["sound"] = 0x07, ["vfx"] = 0x08, ["exd"] = 0x0A, ["game_script"] = 0x0B, ["music"] = 0x0C,
+    };
+
+    /// <summary>
+    /// 已规范化游戏路径所在的 SqPack 文件（相对 sqpack 目录、不带 .index2/.datN），如
+    /// <c>music/ex2/x.scd</c> → <c>ex2/0c0200.win32</c>。只处理第 0 分块，未知分类返回 null。
+    /// </summary>
+    public static string? SqPackFileStem(string normalizedGamePath)
+    {
+        var parts = normalizedGamePath.Split('/');
+        if (parts.Length < 2 || !SqPackCategories.TryGetValue(parts[0], out var category)) return null;
+        int expansion = 0;
+        if (parts.Length > 2 && parts[1].Length > 2 && parts[1].StartsWith("ex", StringComparison.Ordinal)
+            && int.TryParse(parts[1].AsSpan(2), NumberStyles.None, CultureInfo.InvariantCulture, out var ex) && ex is > 0 and < 100)
+            expansion = ex;
+        var folder = expansion == 0 ? "ffxiv" : "ex" + expansion.ToString(CultureInfo.InvariantCulture);
+        return folder + "/" + string.Create(CultureInfo.InvariantCulture, $"{category:x2}{expansion:x2}00") + ".win32";
+    }
+
+    /// <summary>index2 用的整路径哈希（与 <see cref="ComputeResourceHash"/> 同一算法，不带分段后缀）。</summary>
+    public static uint ComputeIndex2Hash(string normalizedGamePath)
+        => UpdateCrc(0xFFFFFFFFu, Encoding.UTF8.GetBytes(normalizedGamePath));
+
+    /// <summary>在 index2 文件内容里查路径哈希，命中时给出 dat 编号与文件在 dat 内的偏移。</summary>
+    public static bool TryFindIndex2Entry(ReadOnlySpan<byte> index2, uint hash, out int datId, out long offset)
+    {
+        datId = 0;
+        offset = 0;
+        if (index2.Length < 0x10) return false;
+        int headerSize = BitConverter.ToInt32(index2[0x0C..]);
+        if (headerSize < 0x10 || headerSize + 0x10 > index2.Length) return false;
+        uint dataOffset = BitConverter.ToUInt32(index2[(headerSize + 8)..]);
+        uint dataSize = BitConverter.ToUInt32(index2[(headerSize + 12)..]);
+        if (dataOffset > (uint)index2.Length || dataSize > (uint)index2.Length - dataOffset) return false;
+        for (uint at = dataOffset; at + 8 <= dataOffset + dataSize; at += 8)
+        {
+            if (BitConverter.ToUInt32(index2[(int)at..]) != hash) continue;
+            uint value = BitConverter.ToUInt32(index2[(int)(at + 4)..]);
+            datId = (int)((value >> 1) & 7);
+            offset = (long)(value & ~0xFu) * 8;
+            return true;
+        }
+        return false;
+    }
+
+    private const int SqPackStandardFile = 2;
+    private const int SqPackUncompressedBlock = 32000;
+    private const int MaxSqPackFileBytes = 64 << 20;
+
+    /// <summary>从 dat 流的 <paramref name="offset"/> 处读出一个标准类型（type 2，音效、表格等）文件并解压；格式不符返回 null。</summary>
+    public static byte[]? ReadStandardFile(Stream dat, long offset)
+    {
+        var reader = new BinaryReader(dat, Encoding.UTF8, leaveOpen: true);
+        dat.Position = offset;
+        int headerSize = reader.ReadInt32();
+        int type = reader.ReadInt32();
+        int rawSize = reader.ReadInt32();
+        dat.Position = offset + 0x14;
+        int blockCount = reader.ReadInt32();
+        if (type != SqPackStandardFile || rawSize < 0 || rawSize > MaxSqPackFileBytes || blockCount < 0
+            || blockCount > MaxSqPackFileBytes / 1024 || headerSize < 0x18 + blockCount * 8)
+            return null;
+
+        var blockOffsets = new uint[blockCount];
+        for (int i = 0; i < blockCount; i++)
+        {
+            blockOffsets[i] = reader.ReadUInt32();
+            reader.ReadUInt32();   // 压缩后 / 解压后大小，块头里还有一份
+        }
+
+        var output = new MemoryStream(rawSize);
+        foreach (var blockOffset in blockOffsets)
+        {
+            dat.Position = offset + headerSize + blockOffset;
+            reader.ReadInt32();   // 块头大小
+            reader.ReadInt32();   // 版本
+            int compressed = reader.ReadInt32();
+            int decompressed = reader.ReadInt32();
+            if (decompressed < 0 || output.Length + decompressed > rawSize) return null;
+            if (compressed == SqPackUncompressedBlock)
+            {
+                var raw = reader.ReadBytes(decompressed);
+                if (raw.Length != decompressed) return null;
+                output.Write(raw);
+            }
+            else
+            {
+                if (compressed < 0 || compressed > MaxSqPackFileBytes) return null;
+                using var deflate = new DeflateStream(new MemoryStream(reader.ReadBytes(compressed)), CompressionMode.Decompress);
+                long before = output.Length;
+                deflate.CopyTo(output);
+                if (output.Length - before != decompressed) return null;
+            }
+        }
+        return output.Length == rawSize ? output.ToArray() : null;
+    }
+
+    /// <summary>从 sqpack 目录读出一个标准类型文件；文件不在包内或格式不符返回 null，IO 异常照常抛出。</summary>
+    public static byte[]? ReadSqPackFile(string sqpackDir, string normalizedGamePath)
+    {
+        var stem = SqPackFileStem(normalizedGamePath);
+        if (stem == null) return null;
+        var indexPath = Path.Combine(sqpackDir, stem + ".index2");
+        if (!File.Exists(indexPath)) return null;
+        if (!TryFindIndex2Entry(File.ReadAllBytes(indexPath), ComputeIndex2Hash(normalizedGamePath), out var datId, out var offset))
+            return null;
+        var datPath = Path.Combine(sqpackDir, stem + ".dat" + datId.ToString(CultureInfo.InvariantCulture));
+        if (!File.Exists(datPath)) return null;
+        using var dat = File.OpenRead(datPath);
+        return offset < dat.Length ? ReadStandardFile(dat, offset) : null;
     }
 
     /// <summary>游戏 SeFileDescriptor 里的路径缓冲固定为 260 字符，超长路径不能交给游戏。</summary>

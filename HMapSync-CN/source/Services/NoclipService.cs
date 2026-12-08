@@ -130,6 +130,10 @@ public unsafe class NoclipService : IDisposable
     private Vector3 lastWritten;
     private float sagComp;
     private float prevDt;
+    // 钩子连续多少帧没送来输入就改读键盘（约 0.1 秒），以及本次开启是否已记录过诊断日志。
+    private const int HookStaleFrames = 6;
+    private int staleFrames;
+    private bool fallbackLogged;
 
     public NoclipService(
         IObjectTable objectTable,
@@ -297,6 +301,8 @@ public unsafe class NoclipService : IDisposable
             NoclipActive = true;
             flyAnchored = false;
             flyVel = Vector3.Zero;
+            staleFrames = 0;
+            fallbackLogged = false;
             framework.Update += OnNoclipUpdate;
             log.Information("[HMSync] Free flight ON (input hooks: walk=" + (rmiWalkHook != null) + " fly=" + (rmiFlyHook != null) + ")");
         }
@@ -376,11 +382,17 @@ public unsafe class NoclipService : IDisposable
             bool focus = GameHasFocus();
             float fwd = 0f, left = 0f, up = 0f;
             bool hooked = rmiWalkHook != null || rmiFlyHook != null;
-            if (hooked)
+            // 游戏在跳跃、下落、上下坐骑等状态下可能不调用 RMIWalk / RMIFly，钩子就拿不到输入，角色悬停“卡住”。
+            // 连续几帧没有新输入时改读键盘（只支持 WASD，不含改键和手柄），恢复后自动切回钩子。
+            bool hookFresh = hooked && inputFrame >= frameCounter - 2;
+            if (hooked && !hookFresh) staleFrames++;
+            else staleFrames = 0;
+            bool useKeys = !hooked || staleFrames > HookStaleFrames;
+            if (hookFresh)
             {
-                if (inputFrame >= frameCounter - 2) { fwd = inForward; left = inLeft; }
+                fwd = inForward; left = inLeft;
             }
-            else if (focus)
+            else if (useKeys && focus)
             {
                 if (IsKeyDown(VK_W)) fwd += 1f;
                 if (IsKeyDown(VK_S)) fwd -= 1f;
@@ -394,6 +406,16 @@ public unsafe class NoclipService : IDisposable
             }
             fwd = Math.Clamp(fwd, -1f, 1f);
             left = Math.Clamp(left, -1f, 1f);
+            if (hooked && useKeys && !fallbackLogged && (fwd != 0f || left != 0f))
+            {
+                fallbackLogged = true;   // 每次开启只记一次，下次再卡住时日志能说明当时的状态
+                var c = FFXIVClientStructs.FFXIV.Client.Game.Conditions.Instance();
+                var io = Dalamud.Bindings.ImGui.ImGui.GetIO();
+                log.Information("[HMSync] Free flight: no game move input for " + staleFrames + " frames, using raw WASD. "
+                    + "jumping=" + (c != null && c->Jumping) + " inFlight=" + (c != null && c->InFlight)
+                    + " mounted=" + (c != null && c->Mounted) + " occupied=" + (c != null && c->Occupied)
+                    + " imguiText=" + io.WantTextInput + " imguiKeys=" + io.WantCaptureKeyboard);
+            }
 
             // ── Camera basis ──
             var look = CameraForward(player.Rotation);

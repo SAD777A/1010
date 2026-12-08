@@ -119,6 +119,7 @@ public class HMSyncUI
     public System.Action? ReloadEx6Assets;
     public System.Action? AutoDetectEx6Assets;
     private string? ex6PathEdit;        // 资源目录输入框的临时内容，null = 尚未从配置载入
+    private string? ex6BenchEdit;       // Benchmark 目录输入框的临时内容，同上
     private bool ex6AutoRescanned;      // 首次打开本页且无索引时补扫一次（启动时 Penumbra 可能还没加载完）
     // 当前已加载舞台的 bg（未加载 / 普通地图为 null）。8.0 地图的天气选单按它取原生天气列表。
     public Func<string?>? CurrentStageBg;
@@ -2865,7 +2866,8 @@ public class HMSyncUI
         // b240: no Cutscenes chip - cutscene music isn't reachable through the territory/LGB machinery (director-driven per
         // scene, not bound to a browsable territory). b242: no "All" chip - it built the whole flat catalog on open (the
         // launch-stutter path); every chip is now a bounded lazy category. Orchestrion appended as its own chip.
-        foreach (var c in Categories) { if (c == "All" || c == "Cutscenes" || c == "Evercold") continue; list.Add(c); }   // 8.0 抢先同为舞台，无地图 BGM
+        // 8.0 抢先（Evercold）没有地图 BGM 可解析，列的是固定的 Benchmark 曲目清单（MapSettingsService 直接发布）。
+        foreach (var c in Categories) { if (c == "All" || c == "Cutscenes") continue; list.Add(c); }
         list.AddRange(Services.MapSettingsService.AttributedBgmChips);   // b315/b316: titled tracks with no duty or zone, by kind
         list.Add("Orchestrion");
         return list.ToArray();
@@ -2967,6 +2969,8 @@ public class HMSyncUI
                 MapSettings.EnsureCategoryParsed(bgmPickerCat, BgmChipTerritories(bgmPickerCat));
                 if (!MapSettings.IsCategoryReady(bgmPickerCat))
                     ImGui.TextDisabled("正在加载 " + CatLabel(bgmPickerCat) + " 曲目…");
+                if (bgmPickerCat == Services.EarlyAccessEx6.BgmChip)
+                    ImGui.TextDisabled("只在 8.0 地图内播放新曲，其他地图仍是原曲。");
                 lastPickerRows = 0;   // b312
                 foreach (var kv in MapSettings.GetCategoryTracks(bgmPickerCat)
                              .Where(kv => kv.Key != zoneDefault)
@@ -5455,6 +5459,52 @@ ImGui.Spacing();
         ImGui.SameLine();
         if (ImGui.Button("刷新##ex6refresh")) ReloadEx6Assets?.Invoke();
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("按已保存的设置重新扫描。");
+
+        // 8.0 BGM：资产包不带曲子时从 Benchmark 安装目录读取，不必重新下载资产包。
+        ex6BenchEdit ??= config.Ex6BenchmarkPath;
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("Benchmark 目录");
+        ImGui.SameLine();
+        float benchApplyW = ImGui.CalcTextSize("应用").X + ImGui.GetStyle().FramePadding.X * 2f;
+        ImGui.SetNextItemWidth(MathF.Max(120f, ImGui.GetContentRegionAvail().X - benchApplyW - ImGui.GetStyle().ItemSpacing.X - PanelPad));
+        ImGui.InputTextWithHint("##ex6bench", "留空 = 自动查找 8.0 Benchmark（读取 8.0 BGM 用）", ref ex6BenchEdit, 512);
+        ImGui.SameLine();
+        if (ImGui.Button("应用##ex6benchapply"))
+        {
+            ex6BenchEdit = ex6BenchEdit.Trim().Trim('"');
+            config.Ex6BenchmarkPath = ex6BenchEdit;
+            config.Save();
+            ReloadEx6Assets?.Invoke();
+        }
+        if (loader is { HooksReady: true, IsScanning: false })
+        {
+            int musicTotal = EarlyAccessEx6.Tracks.Length, music = loader.MusicFileCount;
+            string musicText = music == 0
+                ? (string.IsNullOrWhiteSpace(config.Ex6BenchmarkPath)
+                    ? "8.0 BGM：未自动找到 Benchmark，请填入它的安装目录后点「应用」。"
+                    : "8.0 BGM：未在该目录找到 Benchmark（需包含 game\\sqpack\\ex6），详见日志。")
+                : "8.0 BGM：" + music + "/" + musicTotal + " 首"
+                  + (loader.MusicFromBenchmarkCount > 0 ? "（" + loader.MusicFromBenchmarkCount + " 首读自 Benchmark）" : "")
+                  + "，在 8.0 地图内用音乐浏览器「8.0 抢先」分类选曲试听。";
+            ImGui.TextColored(music == musicTotal ? okCol : warnCol, musicText);
+            if (loader.BenchmarkSqpack != null && ImGui.IsItemHovered()) ImGui.SetTooltip("Benchmark：\n" + loader.BenchmarkSqpack);
+            if (loader.MusicFromBenchmarkCount > 0)
+            {
+                float gain = config.Ex6MusicGain;
+                ImGui.SetNextItemWidth(200f);
+                ImGui.SliderFloat("8.0 BGM 音量倍数##ex6musicgain", ref gain, 0.5f, 4f, "×%.1f");
+                if (ImGui.IsItemDeactivatedAfterEdit())
+                {
+                    config.Ex6MusicGain = MathF.Round(gain, 1);
+                    config.Save();
+                    ReloadEx6Assets?.Invoke();
+                }
+                else if (ImGui.IsItemActive()) config.Ex6MusicGain = gain;
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip("乘在曲子自带的混音音量上，只影响从 Benchmark 读出的曲子。\n"
+                        + "已在播放的曲子不会立即变化：换一首再换回来，或重进 8.0 地图后生效。");
+            }
+        }
 
         bool bgCommon = config.Ex6RedirectBgCommon;
         if (ImGui.Checkbox("8.0 地图内也替换客户端已有的公共资源（bgcommon）##ex6bgcommon", ref bgCommon))

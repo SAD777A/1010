@@ -335,6 +335,10 @@ public class HMSyncConfig : IPluginConfiguration
     public bool AllowUnmountedEx6Load { get; set; } = false;
     // 8.0 资产目录（含 bg/ex6 的目录或其上一级）。留空 = 在 Penumbra 的 Mod 根目录下自动探测。
     public string Ex6AssetsPath { get; set; } = "";
+    // 8.0 Benchmark 安装位置（任一级目录或 exe）。资产包里没有 8.0 BGM 时从这里读出曲子，解压到插件配置目录。留空 = 不读。
+    public string Ex6BenchmarkPath { get; set; } = "";
+    // 从 Benchmark 读出的 8.0 BGM 的音量倍数（乘在曲子自带的混音音量上）。7.x 客户端播放 8.0 的 HCA 曲子偏小，默认放大一倍。
+    public float Ex6MusicGain { get; set; } = 2f;
     // 身处 8.0 地图时，公共资源（bgcommon）也改读 8.0 版本。
     public bool Ex6RedirectBgCommon { get; set; } = true;
 

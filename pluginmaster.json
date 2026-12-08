@@ -110,8 +110,8 @@
     "Author": "Enceladeum (HMapSync), modified by 1010",
     "Name": "HMapSync-CN",
     "InternalName": "HMSync",
-    "AssemblyVersion": "1.3.0.0",
-    "Changelog": "1.3.0.0：穿墙改为自由飞行（按镜头方向移动，空格上升、Shift 下降，无视所有墙，停下悬停）；每张地图可保存多个自定义传送点，新增「回到出生点」和 /hms spawn；节日活动区域内不能开始加载地图（防止返回时崩溃）；修复场景图层列表自动收起；新增赞助入口。1.2.5.0：修复开启飞行后心跳位置隐藏被误判停用的问题。",
+    "AssemblyVersion": "1.4.0.0",
+    "Changelog": "1.4.0.0：8.0 地图里可播放 Benchmark 的 6 首曲子，由插件直接从 Benchmark 读取（自动查找，不需要 Penumbra 和资产包），音乐浏览器新增「8.0 抢先」分类，可调音量倍数；修复重复进入当前 8.0 地图时崩溃、自由飞行中途停住、自由飞行与浮空地板互相干扰、v7f1 与 v7f3 草地文件加载失败。1.3.0.0：穿墙改为自由飞行，每张地图可保存多个自定义传送点，新增「回到出生点」和 /hms spawn。",
     "Description": "【开发中，未经完整实测】HMapSync（作者 Enceladeum）的修改版：国服适配、柔雾玫瑰黑粉皮肤、独立拍照收藏夹与分享码、场地机关与阶段、布局版本、中文场景名。仅支持国服，不能与原版 HMapSync 同时启用。AGPL-3.0，源码随包发布在同一仓库。",
     "Punchline": "【开发中】自由探索全游戏的地图与场景（国服）",
     "ApplicableVersion": "any",
@@ -129,7 +129,7 @@
     "DownloadLinkInstall": "https://raw.githubusercontent.com/SAD777A/1010/main/HMapSync-CN/HMSync.zip",
     "DownloadLinkUpdate": "https://raw.githubusercontent.com/SAD777A/1010/main/HMapSync-CN/HMSync.zip",
     "DownloadLinkTesting": "https://raw.githubusercontent.com/SAD777A/1010/main/HMapSync-CN/HMSync.zip",
-    "LastUpdate": 1796659179
+    "LastUpdate": 1796697444
   },
   {
     "Author": "The Enceladeum, modified by 1010",

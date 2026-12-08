@@ -5,6 +5,21 @@ All notable changes to HMapSync (HMS) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0.0] - 2026-12-08 (HMapSync-CN, in development)
+
+### Added
+
+- **8.0 music from the Benchmark.** The six Benchmark tracks (cutscenes 00810–00840 and character creation) now play on the 8.0 maps through the built-in loader, without Penumbra and without the asset pack having to carry them. They take over the client paths the Benchmark itself borrows (`music/ffxiv/bgm_field_gri_01..05.scd`, BGM 8–12, and `bgm_system_chara.scd`, BGM 4) only while an 8.0 map is loaded; everywhere else the client's original tracks play. The scan reads them straight from the Benchmark's SqPack (index2 lookup plus standard-file inflate) and unpacks them to `ex6-music` in the plugin config folder, rewriting a cached file only when its content changes. The Benchmark is found automatically (Downloads, Desktop, Documents, then three levels of every fixed drive, skipping system folders; it must contain `sqpack/ex6`, so a 7.x client is never picked up), or set with the new 「Benchmark 目录」 field on the 「8.0 抢先」 page. Tracks an asset pack already carries take precedence.
+- **「8.0 抢先」 category in the music browser** listing those six tracks, with a note that the new music only plays on 8.0 maps. The list is fixed and never renames the same ids in other categories.
+- **8.0 BGM volume multiplier** (「8.0 BGM 音量倍数」, ×0.5–×4, default ×2). The 7.x client plays the 8.0 HCA tracks noticeably quieter than its own Vorbis music, although their source loudness and mix volume are normal; the multiplier scales the sound entry's mix volume in the unpacked files.
+
+### Fixed
+
+- **Loading the 8.0 map you were already on crashed the game** inside scene creation. It now returns you to the spawn point instead; clicking a map that is still loading shows a wait message.
+- **Free flight sometimes stopped responding mid-flight.** When the game stops passing move input through RMIWalk / RMIFly for more than six frames, free flight falls back to reading WASD directly, and logs the player's state once so the cause can be traced.
+- **Free flight and the floating floor fought over the character's position.** Both write it every frame; turning one on now turns the other off with a chat note, and the automatic floating floor on entering an 8.0 map no longer interrupts free flight. The game's own mount flight is left alone.
+- **The grass-zone substitute on v7f1 and v7f3 failed to load.** Only the expansion byte of the category ID was rewritten, so the read looked for `02_ykt_y6` in chunk 1; the chunk byte now follows the substitute path too.
+
 ## [1.3.0.0] - 2026-12-08 (HMapSync-CN, in development)
 
 ### Fixed

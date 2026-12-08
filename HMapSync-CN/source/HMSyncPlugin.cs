@@ -569,6 +569,13 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         noclip.SpeedMultiplier = () => config.NoclipSpeedMultiplier;
         noclip.BoostAllowed = () => zoneLoad.IsZoneLoaded && packetFilter.IsActive;
         carpet.TransitionGuard = () => zoneLoad.IsTransitioning;
+        // 浮空地板与自由飞行都每帧改写角色位置，同时开会互相拉扯（掉落、被拉回），两者互斥。
+        carpet.Enabling = () =>
+        {
+            if (!noclip.NoclipActive) return;
+            noclip.ToggleNoclip();
+            chat.Print("[HMSync] 已开启浮空地板，自由飞行已关闭。");
+        };
         // S320: carpet is map-specific and must not carry across a zone load (you'd glide flat off the
         // first staircase on arrival). Turn it OFF + notify on ANY zone change - HMS-driven (/hms load)
         // or external (normal teleport / zone line). /hms stop|leave is handled in DoLeaveInternal.
@@ -586,6 +593,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             OnLoadCutscene = idx => RunOnMainThread(() =>
             {
                 if (idx < 0 || idx >= cutscene.Stages.Count) return;
+                if (TryReuseLoadedEx6Stage(cutscene.Stages[idx])) return;   // 同一张 8.0 地图不重建场景（重建会在 CreateScene 内崩溃）
                 if (!CheckEarlyAccessLoad(cutscene.Stages[idx])) return;   // 8.0 抢先地图：资源未就绪时拦截，不进黑屏
                 uint donor = clientState.TerritoryType != 0 ? clientState.TerritoryType : 1u;   // current zone as the donor
                 if (!relay.IsSessionActive) DoStartSolo();                 // solo-if-idle, mirrors DoQuickLoad
@@ -1081,7 +1089,8 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         if (pendingAutoCarpetForEx6 && zoneLoad.IsZoneLoaded && !zoneLoad.IsTransitioning && objectTable.LocalPlayer != null)
         {
             pendingAutoCarpetForEx6 = false;
-            if (EarlyAccessEx6.IsEx6StageBg(zoneLoad.ActiveStageBg) && !carpet.On)
+            // 自由飞行中不自动开：开启浮空地板会关掉自由飞行，换图后突然掉下去。
+            if (EarlyAccessEx6.IsEx6StageBg(zoneLoad.ActiveStageBg) && !carpet.On && !noclip.NoclipActive)
             {
                 carpet.Enable();
                 chat.Print("[HMSync] 已为 8.0 抢先地图自动开启浮空地板（防止跑分包局部碰撞缺失），随时可在「浮空地板」页关闭。");
@@ -1471,9 +1480,13 @@ public sealed class HMSyncPlugin : IDalamudPlugin
     }
 
     // 按当前配置重新扫描 8.0 资产目录；未指定目录时在 Penumbra Mod 根目录下自动探测。
+    // 8.0 BGM 资产包里没有时从 Benchmark 读出，缓存在插件配置目录的 ex6-music 下。
     private void ReloadEx6Assets()
         => ex6Redirect.StartReloadAsync(config.Ex6AssetsPath,
             string.IsNullOrWhiteSpace(config.Ex6AssetsPath) ? penumbraProbe.GetModDirectory() : null,
+            config.Ex6BenchmarkPath,
+            System.IO.Path.Combine(pluginInterface.ConfigDirectory.FullName, "ex6-music"),
+            config.Ex6MusicGain,
             RunOnMainThread);
 
     private void AutoDetectEx6Assets()
@@ -3351,9 +3364,12 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             chat.Print("[HMSync] Noclip is only available on a loaded map or cutscene.");
             return;
         }
+        bool carpetWasOn = !noclip.NoclipActive && carpet.On;
+        if (carpetWasOn) carpet.Disable();   // 与浮空地板互斥，见 carpet.Enabling
         noclip.ToggleNoclip();
         if (noclip.NoclipActive)
-            chat.Print("[HMSync] 自由飞行已开启：WASD 按镜头方向移动，空格上升，Shift 下降，可穿过所有墙。");
+            chat.Print("[HMSync] 自由飞行已开启：WASD 按镜头方向移动，空格上升，Shift 下降，可穿过所有墙。"
+                + (carpetWasOn ? "浮空地板已关闭。" : ""));
         else
             chat.Print("[HMSync] 自由飞行已关闭。");
     }
@@ -4020,6 +4036,23 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             return new System.Numerics.Vector3(us[0], us[1], us[2]);
         }
         return zoneLoad.ResolveSpawnPoint(territoryId);
+    }
+
+    // 已在某张 8.0 地图（或正在加载它）时再点同一张：同一舞台路径重跑 CreateScene 会在原生场景重建中访问已释放的对象而崩溃
+    // （2026-12-08 v7t1 → v7t1）。不同 8.0 地图之间互跳不受影响。已加载完成时改为回到出生点，加载中则忽略这次点击。
+    private bool TryReuseLoadedEx6Stage(CutsceneStageService.Stage stage)
+    {
+        if (!stage.EarlyAccess || !relay.IsSessionActive) return false;
+        if (!string.Equals(zoneLoad.ActiveStageBg, stage.Bg, StringComparison.Ordinal)) return false;
+        if (zoneLoad.IsTransitioning || (pendingEx6Load && !zoneLoad.IsZoneLoaded))
+        {
+            chat.Print("[HMSync] 该地图正在加载，请稍候。");
+            return true;
+        }
+        if (!zoneLoad.IsZoneLoaded) return false;
+        chat.Print("[HMSync] 已在该地图中，不重新加载场景，改为回到出生点。");
+        ReturnToSpawn();
+        return true;
     }
 
     // 「回到出生点」/ `/hms spawn`: teleport to where this map would put you on a fresh load (custom spawn if set,
