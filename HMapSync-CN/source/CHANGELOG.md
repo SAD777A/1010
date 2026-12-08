@@ -5,6 +5,41 @@ All notable changes to HMapSync (HMS) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0.0] - 2026-12-09 (HMapSync-CN, in development)
+
+### Changed
+
+- **Chat messages are in Chinese.** About 160 user-facing messages (sessions, joining and hosting, reconnects, relay errors, map control, mounts, emotes, minions, fashion accessories, spawn points, /say opcode re-learn, `/hms status`, peers joining and leaving, protocol mismatch) are translated. Output of debug-only commands stays in English.
+- **Movement and map control moved out of the plugin class** into `Features/Movement/MovementController` and `Features/MapControl/MapControlController`. The UI and the wire format are unchanged.
+- **The map tab's weather, BGM and NPC controls go through `MapControlController`** like the commands, instead of writing the config and calling the map services directly. A guest's click no longer touches the config before the host check.
+- **Minimap fog reveal moved into `Features/MapReveal/MapRevealService`.** Reveal, restore on leave and unload, and crash recovery behave as before; unloading the plugin during the crash-recovery poll now detaches the poll.
+- **Emotes, minions, fashion accessories and the weapon / headgear / visor toggles moved into `Features/Cosmetics/CosmeticsController`.** The three ID-or-name lookups share one helper; matching (exact ID, exact name, then partial name) and messages are unchanged.
+- **Debug and research commands moved out of `OnCommand`** into `HMSyncPlugin.DebugCommands.cs`, together with the out-of-session allowlist and the debug-mode list (both now plain name sets). Which commands need a session or debug mode is unchanged.
+- **Photo bookmarks moved into `Features/Bookmarks/PhotoBookmarkController`, and map-effect scene handling (opening states, slot-object visibility, phase presets) into `Features/MapEffects/MapEffectSceneController`.** Bookmarks and phase presets share one state-collection method, and loading a cutscene stage from the stage list and from a bookmark now runs the same code. Behavior is unchanged.
+- **The /say passthrough (version check at session start, drift shut-off, manual verify and re-learn) moved into `Features/SayPassthrough/SayPassthroughController`.** The leftover code of the retired `/hms sayfind` command is removed.
+- **The UI is split into one file per tab** (`UI/HMSyncUI.*.cs`, a partial class); the 750-line settings tab is split into one method per panel. Layout and behavior are unchanged.
+- **Compact mode replaces the old minimise.** The "-" button in the title bar now shrinks the main window to the everyday controls: session status, flight / free flight / carpet and weapon / headgear / visor, weather and time (host, solo or out of session), and pinned favorites plus recent maps (one click loads). "动作 / 坐骑" in the bottom-right corner opens a small window with the emote, mount, minion and fashion-accessory lists. "+" brings back the full window at its previous size. The choice is remembered (`CompactMode`).
+- **"天气预设" button on the status strip.** Opens or closes the weather-presets window from any tab (hidden for guests).
+- **Favorites live in the Maps tab.** The tab bar loses the separate ★ Favorites tab: Maps now opens on a "地图目录 | ★ 收藏夹" switch, so every way of loading a scene is in one tab. Session moves to the first tab. "Open on favorites" (`DefaultToFavoritesTab`), "★ 收藏当前" and a map row's "已收藏" jump straight to Maps → ★ 收藏夹.
+- **Map categories fit on one row.** Nine common categories stay as chips; the other fourteen are under "更多 ▼", which shows the picked category's name while one of them is active.
+- **Shorter map-control tab.** Weather sits on one row with "更多预设", time on the next, and the track name and "浏览音乐" share the music row; the zone line is gone (the status strip already shows it). "出生点与传送点" and "场地机关与区域" fold to one line with a summary (spawn and teleport-point count; areas, gimmick slots, hidden layers) and start folded for the host; a guest's spawn panel starts open.
+- **Summons and Carpet become one "角色" tab.** It opens on "移动与外观" (flight, 穿墙, carpet, appearance and face control), followed by emotes, mounts, minions and fashion accessories. The carpet settings sit right under the movement toggles as a folding "浮空地板设置" section that opens by itself when the carpet is switched on; the carpet bar's "设置" button jumps there (leaving compact mode), and the fine controls start folded with a summary line.
+- **Collectible lists scroll on their own.** The search box and chips stay put while the emote / mount / minion / accessory list scrolls below them; before, the whole tab scrolled and the search box went out of view.
+- **Session tab: your own controls come first.** Host and guest views put flight / free flight / carpet and the weapon / headgear / visor toggles right under the room controls, above the member list; face control is a one-line pop-out link there (the full panel is in 角色). Pinned favorites show as one-click chips next to recent maps, also when idle.
+- **Settings split into "常规 | 聊天放行 | 开发者".** 常规 holds relay, appearance, favorites, server info bar, modules (folded, with an installed / not-installed summary) and about. 聊天放行 holds the /say opcode panel, and its label gets a dot while the passthrough is shut by drift (the drift banner also shows on 常规). 开发者 holds debug mode and the advanced relay settings; with debug mode on it adds "调试命令 | 数据包检查器". The separate debug-only Packets tab is gone, so the tab bar no longer changes when debug mode is toggled.
+- **Free flight is now called 穿墙** in the UI and chat messages (`/hms noclip` is unchanged), so it is no longer mistaken for ordinary flight.
+
+### Fixed
+
+- `/hms fly` and `/hms noclip` printed the same "free flight" text; `/hms fly` now says flight (mount flight allowed), `/hms noclip` says free flight, and `/hms status` lists both.
+- An active flight or free flight could not be turned off by command once the map was no longer loaded: the command layer let the "off" through, but the handler checked the gate again without telling on from off.
+- `/hms maptime` and `/hms mapbgm` still required debug mode outside a session, although the UI had dropped that requirement (b241). Weather, time and BGM commands and the UI now use one rule: outside a session, or as host before a virtual map is loaded, they change the current real zone only.
+- `/hms maptime off` released the time hold for peers but not for the host.
+- Dragging the host time slider wrote the config file twice per frame. Map-state changes now save once, about half a second after the last change, and on unload.
+- A member promoted to host inherited only the weather; the next map-state push (a time change, an NPC toggle) sent the new host's own stale time, BGM and NPC settings to everyone. Time, BGM and all NPC-hide settings are now inherited too.
+- `/hms npc` and `/hms qbubble` only confirmed in chat with debug mode on.
+- Turning on the ground carpet while 穿墙 was active could leave the character stuck in the first patch: 穿墙 was switched off in the same frame, and the fall speed the game had built up while hovering drove the actor into the thin patch. 穿墙 now holds position for a few frames so the actor lands on the first patch, then switches off.
+
 ## [1.4.1.0] - 2026-12-08 (HMapSync-CN, in development)
 
 ### Fixed

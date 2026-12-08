@@ -131,7 +131,7 @@ public sealed unsafe class CarpetService
         else Enable();
     }
 
-    // 开启前回调（插件用来关掉自由飞行：两者都每帧改写角色位置，同时开会互相拉扯）。
+    // 开启前回调（插件用来关掉穿墙：两者都每帧改写角色位置，同时开会互相拉扯）。
     public Action? Enabling { get; set; }
 
     public void Enable()
@@ -146,7 +146,7 @@ public sealed unsafe class CarpetService
             subscribed = true;
         }
         log.Information("[HMSync] Carpet ON (radius=" + Radius.ToString("F1") + " step=" + Step.ToString("F1") + " trail=" + Trail + ").");
-        StatusReport?.Invoke("[HMSync] Carpet ON.");
+        StatusReport?.Invoke("[HMSync] 浮空地板已开启。");
     }
 
     public void Disable()
@@ -160,7 +160,7 @@ public sealed unsafe class CarpetService
             subscribed = false;
         }
         log.Information("[HMSync] Carpet OFF.");
-        StatusReport?.Invoke("[HMSync] Carpet OFF.");
+        StatusReport?.Invoke("[HMSync] 浮空地板已关闭。");
     }
 
     // Reset every tunable to the baked-in preset and persist.

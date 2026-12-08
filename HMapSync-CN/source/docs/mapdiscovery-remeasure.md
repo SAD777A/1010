@@ -2,7 +2,7 @@
 
 The map-reveal feature writes raw discovery bytes through a pointer computed from three
 constants measured out of `ffxiv_dx11.exe`: `Disc16Count`, `Disc32Count`, and `Disc32Base`
-(in `HMSyncPlugin.cs`, next to `ResolveDiscoveryTable`). A game patch can grow the discovery
+(in `Features/MapReveal/MapRevealService.cs`, next to `ResolveDiscoveryTable`). A game patch can grow the discovery
 arrays or move the struct, at which point those constants go stale and a reveal write lands
 in the wrong place (or is refused). This is the recipe to re-measure them.
 

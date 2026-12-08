@@ -5,7 +5,14 @@ using System.Collections.Generic;
 using Dalamud.Game.Command;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
+using HMSync.Features.Bookmarks;
+using HMSync.Features.Cosmetics;
 using HMSync.Features.CutsceneDressing;
+using HMSync.Features.MapControl;
+using HMSync.Features.MapEffects;
+using HMSync.Features.MapReveal;
+using HMSync.Features.Movement;
+using HMSync.Features.SayPassthrough;
 using HMSync.Services;
 using HMSync.Sync;
 using HMSync.UI;
@@ -14,7 +21,7 @@ using CharacterModes = FFXIVClientStructs.FFXIV.Client.Game.Character.CharacterM
 
 namespace HMSync;
 
-public sealed class HMSyncPlugin : IDalamudPlugin
+public sealed partial class HMSyncPlugin : IDalamudPlugin, IBookmarkSceneHost
 {
     private readonly IDalamudPluginInterface pluginInterface;
     private readonly ICommandManager commands;
@@ -38,8 +45,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
     private readonly PacketFilterService packetFilter;
     private readonly OpcodeMapService opcodeMap;
     private SayFilterService sayFilter = null!;
-    private bool sayDriftBanner;   // S328p: set when the say passthrough auto-shuts (drift/patch); shown in the Config tab + session strip
-    private bool relearnGotOut, relearnGotIn;   // S328q: symmetric re-learn - track which direction's opcode has been captured
+    private readonly SayPassthroughController sayPassthrough;   // 会话中的 /say 放行：版本检查、漂移关闭、opcode 重新学习
     private readonly ZoneLoadService zoneLoad;
     private readonly QuestSpoofService questSpoof;   // NB-19 Phase 1: quest-populace read-spoof (per-zone policy) + /hms questprobe read-log
     private readonly CutsceneStageService cutscene;   // cutscene free-roam (Tier B LoadZone / Tier A donor-redirect)
@@ -48,6 +54,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
     private readonly CutsceneDressingService dressing;   // b260: cutscene set dressing layered onto a loaded map (Features/CutsceneDressing)
     private readonly NoclipService noclip;
     private readonly CarpetService carpet;   // S315: ported HCollider ground-carpet (walk anywhere)
+    private readonly MovementController movement;   // 本地移动：飞行、穿墙、浮空地板、传送、出生点
     private readonly DeckFloorService deckFloor;   // v0.7.351: constructive collision - add box floor patches
     private readonly GPoseMountDrawService gposeMountDraw;   // v0.7.358: keep HMS mounts drawn in gpose
     private readonly SkillSyncService skillSync;   // COSM_1_016: cosmetic skill capture + peer replay
@@ -76,6 +83,11 @@ public sealed class HMSyncPlugin : IDalamudPlugin
     private readonly EmoteDiagService emoteDiag;
     private readonly ActorVisibilityService actorVisibility;
     private readonly MapSettingsService mapSettings;   // S326: host-authoritative environment (time/weather/BGM/NPC)
+    private readonly MapControlController mapControl;   // 地图控制：天气、时间、BGM、NPC 隐藏的房主推送与成员镜像
+    private readonly MapEffectSceneController mapEffectScene;   // 副本机关场景：开场状态、机关物体显隐、阶段预设
+    private readonly PhotoBookmarkController bookmarks;   // 拍照收藏夹：抓取、载入、跨场景还原
+    private readonly MapRevealService mapReveal;   // 小地图迷雾揭示：载入后揭示，退出时按快照恢复，含崩溃恢复
+    private readonly CosmeticsController cosmetics;   // 本地外观：表情、宠物、时尚配饰、武器/头部/面罩显示
     private readonly TimeFreezeService timeFreeze;      // S327f: Brio-style Eorzea-time freeze hook
     private readonly MapEffectService mapEffects;       // CN port: duty arena MapEffect panel
     private readonly WeatherCramService weatherCram;    // WEATHER-CRAM b96: Brio-style UpdateEnvironment restamp hook
@@ -87,18 +99,6 @@ public sealed class HMSyncPlugin : IDalamudPlugin
     private readonly HMSyncUI ui;
 
     private readonly ConcurrentQueue<Action> mainThreadQueue = new();
-
-    // S247: HMS-tracked INTENDED state for the cosmetic display toggles. We must NOT read "current"
-    // from the DrawData bit to decide the next toggle: when Glamourer owns the state (S246), it sets
-    // VisorState/WeaponState in its OWN state and does NOT reliably flip the IsVisorToggled/
-    // IsWeaponHidden DrawData bits, so reading them back gives a stale value and the toggle pushes
-    // the same state every click (the "visor only ever turns on" / "arms only ever shows" bug).
-    // Headgear happened to work because HideHeadgear writes its bit through. Tracking our own
-    // intent makes all three flip correctly regardless of whether Glamourer or DrawData is backing.
-    // hidden-semantics for hat/arms (true = hidden), toggled-semantics for visor (true = visor up).
-    private bool headgearHidden;
-    private bool weaponHidden;
-    private bool visorToggled;
 
     public HMSyncPlugin(
         IDalamudPluginInterface pluginInterface,
@@ -206,6 +206,27 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         packetFilter = new PacketFilterService(log, hooks, sigScanner);
         packetFilter.NotifyChat = s => RunOnMainThread(() => chat.Print(s));   // b327/b329: loud heartbeat-pin layout warning (marshaled to main thread)
         opcodeMap = new OpcodeMapService(log);
+        sayPassthrough = new SayPassthroughController(chat, log, config, packetFilter, GetGameVersion, RunOnMainThread);
+        // Stage 2 (D-16): PlayerSpawn opcode SELF-HEAL. Fires on the network thread when the room pass-through detects the
+        // spawn signature on a rotated opcode and re-seeds itself (walk-in instantiation recovers WITHOUT a plugin update).
+        // Positive event - inform the user their session self-repaired; no config to change on their side.
+        packetFilter.OnSpawnOpcodeRelearned = op => RunOnMainThread(() =>
+        {
+            log.Information("[HMSync] [RELEARN] PlayerSpawn opcode self-healed to " + op + " (0x" + op.ToString("X3") + ").");
+            chat.Print("[HMSync] 已自动恢复：游戏的角色生成数据包发生了变化（可能是游戏更新），HMS 已自行重新识别。" +
+                "之后加入的会话成员会正常显示，无需操作。");
+        });
+
+        // Stage 2b (D-16): DespawnCharacter opcode SELF-HEAL. Fires on the network thread when the correlation scan (a2==me
+        // + a known-spawned leaver, repeated across distinct departures) re-seeds the despawn opcode. Restores phantom
+        // cleanup for departed players without a plugin update.
+        packetFilter.OnDespawnOpcodeRelearned = op => RunOnMainThread(() =>
+        {
+            log.Information("[HMSync] [RELEARN] DespawnCharacter opcode self-healed to " + op + " (0x" + op.ToString("X3") + ").");
+            chat.Print("[HMSync] 已自动恢复：游戏的角色消失数据包发生了变化（可能是游戏更新），HMS 已自行重新识别。" +
+                "离开区域的玩家不会再留下残影，无需操作。");
+        });
+
         // Say filter: supplier returns the set of session-member character names (local + peers), lower-cased. Used to
         // decide whose /say to allow; everyone else's /say is hidden while the filter is enabled (session active + opt-in).
         sayFilter = new SayFilterService(chat, log, () =>
@@ -311,6 +332,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         dressingIngest.Start(GetGameVersion(), OnDressingIngested);
         noclip = new NoclipService(objectTable, framework, log, sigScanner, hooks);
         carpet = new CarpetService(objectTable, framework, log, config);
+        movement = new MovementController(objectTable, chat, config, noclip, carpet, zoneLoad, cutscene, dressing, stateApply, PeerName);
         emoteDiag = new EmoteDiagService(objectTable, framework, dataManager, log);
         actorVisibility = new ActorVisibilityService(objectTable, framework, log);
         timeFreeze = new TimeFreezeService(sigScanner, hooks, log);   // S327f: Brio-style time-freeze hook
@@ -318,6 +340,11 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         weatherPresets = new WeatherPresetStore(pluginInterface, log);   // WEATHER-CRAM Tier-1 b98: baked EnvState preset library
         keyframeSets = new KeyframeSetStore(pluginInterface, log);       // PATH I b163: durable day-night sky-graft keyframe library
         mapSettings = new MapSettingsService(dataManager, log, timeFreeze, weatherCram, weatherPresets, keyframeSets, sigScanner);   // S326
+        mapControl = new MapControlController(objectTable, chat, log, config, relay, zoneLoad, mapSettings, stateCapture, stateApply, npcVisibility);
+        mapEffectScene = new MapEffectSceneController(chat, log, config, zoneLoad, mapEffects, mapSettings, mapControl);
+        bookmarks = new PhotoBookmarkController(objectTable, clientState, chat, config, relay, zoneLoad, dressing, mapSettings,
+            mapControl, mapEffects, mapEffectScene, lightsOut, movement, this);
+        mapReveal = new MapRevealService(chat, log, dataManager, framework, zoneLoad, pluginInterface.ConfigDirectory.FullName);
         // b237: disk cache for the lazy per-category LGB track→name parse, so the one-time indexing runs once per build (not per launch).
         mapSettings.InitBgmCache(System.IO.Path.Combine(pluginInterface.ConfigDirectory.FullName, "bgm-track-names.cache"));
         glamourer = new GlamourerIpc(pluginInterface);   // S246: optional Glamourer routing for visibility toggles
@@ -330,8 +357,8 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         // session - never swallows a real player's expel warning in a real dungeon.
         afkSuppressor = new AfkNotificationSuppressor(chat, log, () => relay.IsSessionActive);
 
-        // v0.7.351: deck-floor patcher. Player-position getter reuses ReadLivePosition (native GameObject.Position).
-        deckFloor = new DeckFloorService(log, () => ReadLivePosition());
+        // v0.7.351: deck-floor patcher. Player-position getter reuses MovementController.ReadLivePosition (native GameObject.Position).
+        deckFloor = new DeckFloorService(log, () => movement.ReadLivePosition());
 
         // v0.7.358: keep HMS-applied mounts drawn while gposing (the probe proved state is fine; draw is the issue).
         gposeMountDraw = new GPoseMountDrawService(log, clientState, objectTable,
@@ -358,10 +385,12 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         skillSync.Init();
         // NB-40: open the game's NATIVE emote path (/wave, emote menu, hotbar) to fire LOCKED emotes in session,
         // the last asymmetry vs `/hms emote`. Two guards let the command reach its executor, then an executor
-        // redirect diverts a genuinely-locked in-session play to HMS's own force-play (TryForcePlayLockedEmote) -
+        // redirect diverts a genuinely-locked in-session play to HMS's own force-play (cosmetics.TryForcePlayLockedEmote) -
         // the identical client-force path `/hms emote <locked>` uses. Session-gated, SelfCall-immune, firewall-covered.
-        emoteUnlock = new EmoteUnlockService(log, hooks, () => relay.IsSessionActive, TryForcePlayLockedEmote);
+        emoteUnlock = new EmoteUnlockService(log, hooks, () => relay.IsSessionActive, id => cosmetics!.TryForcePlayLockedEmote(id));   // cosmetics 在下一行创建，钩子只在运行时回调
         emoteUnlock.Init();
+        cosmetics = new CosmeticsController(objectTable, chat, log, dataManager, config, relay, stateApply, glamourer, emoteUnlock,
+            () => glamourerBadgesDirty = true);
         stateCapture.SkillCastSupplier = () => (skillSync.PendingActionId, skillSync.PendingActionType,
                                                 skillSync.PendingActionEpoch, skillSync.PendingActionTarget,
                                                 skillSync.PendingActionTargetCid);
@@ -376,12 +405,12 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         mountHudDismount = new MountHudDismountService(addonLifecycle, gameGui, log, () =>
         {
             if (!relay.IsSessionActive) return;         // real play → let the game's own click handle it
-            if (CurrentMountId() == 0) return;          // not mounted → nothing to do
+            if (cosmetics.CurrentMountId() == 0) return;          // not mounted → nothing to do
             var result = stateApply.MountSelf(0);
             if (result == StateApplyService.MountResult.Dismounted)
             {
                 noclip.DisableFlight();
-                chat.Print("[HMSync] Dismounted.");
+                chat.Print("[HMSync] 已下坐骑。");
             }
         });
         mountHudDismount.Enable();
@@ -426,89 +455,8 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         carpet.StatusReport = msg => chat.Print(msg);
         zoneLoad.StatusReport = msg => chat.Print(msg);
         stateApply.Notify = msg => chat.Print(msg);
-        // S326: peers apply the host's map-state (weather/time now; BGM/NPC stored for when their helpers land) from
-        // the host's stream. Runs on the framework thread (StateApplyService bounces it there). Weather/time are
-        // environment-global (not per-puppet), so this just drives the local EnvManager to match the host.
-        stateApply.ApplyMapState = td =>
-        {
-            // Store the host's state always (so it applies when this peer's map finishes loading), but only touch the
-            // live environment if a map is actually loaded here - never in the open world. Weather/time/BGM applied;
-            // NPC-removal is still a held flag (despawn functionality pending).
-            mapSettings.WeatherId = td.MapWeatherId;
-            mapSettings.WeatherDonor = td.MapWeatherDonor;   // b183: pair the graft donor so Reassert/late-join can re-engage the day-night sky
-            mapSettings.TimeForced = td.MapTimeForced;
-            mapSettings.EorzeaHour = td.MapEorzeaHour;
-            mapSettings.EorzeaMinute = td.MapEorzeaMinute;
-            mapSettings.BgmId = td.MapBgmId;
-            mapSettings.RemoveNpcs = td.MapRemoveNpcs;
-            mapSettings.HideQuestSigns = td.MapHideQuestSigns;
-            mapSettings.MarkStateSet();
-            if (zoneLoad.IsZoneLoaded)
-            {
-                // v0.7.475 - MIRROR VERBATIM, INCLUDING 0. The v0.7.429 version substituted the zone's native
-                // default whenever the host sent 0, on the reasoning that 0 renders an invalid "void" sky. That
-                // reasoning was right about the render and wrong about the intent: the invalid void IS the
-                // feature ("None - Atmospheric", the cinematic blank), and it is also where most debug weathers
-                // legitimately land. Since the host now ships the sky it is actually rendering (PushMapState
-                // reads live EnvManager), there is nothing here left to resolve - re-deriving would reintroduce
-                // exactly the host/peer divergence both guards were written to prevent.
-                // b127 - ROUTE THROUGH THE UNIFIED LEVER, not native-only. The old ApplyWeather() here only ever did a
-                // NATIVE write, so when the host picked a FOREIGN weather (a crammed sky, or a doodad weather like 149),
-                // the peer native-applied an off-bank id → void/black sky and NO doodads: "the extra weather doesn't sync."
-                // SetWeatherUnified takes the SAME verbatim id and routes it exactly as the host did — in-bank/0 → native
-                // (clearing any stale cram), foreign preset → sky cram, foreign doodad → full re-establish (subject to this
-                // peer's own DoodadsAllowedFor gate: 207/208 always refused, others when `wxdoodall on` or proven-safe). It
-                // does NOT re-derive the id (the divergence guard above still holds), it just applies the host's pick with
-                // the full effects machinery instead of the native-only stub. Return string ignored (no chat spam).
-                // b183: DONOR-AWARE routing. SetWeatherOrGraft(id, donor) subsumes the old SetWeatherUnified path exactly
-                // when donor==0 (falls straight through to SetWeatherUnified — the verbatim static route). When the host
-                // ships a day/night city sky (donor = a marching keyframe set's tt), the SAME embedded graft engages here:
-                // every peer lerps the identical keyframe pair against the shared Eorzea clock, so the crammed sky travels
-                // the sun in lockstep. Non-marching donor falls back to static automatically (SetWeatherOrGraft guard).
-                // b184: only (re)engage the weather/graft on an ACTUAL (weather,donor) change. A host time-slider drag bumps
-                // the epoch every frame → this receiver fires every frame; re-calling SetWeatherOrGraft each time would
-                // StopKfGraft+ImportKeyframes+SetKfReplay per frame (graft restart thrash). Guarding on change mirrors the BGM
-                // latch below. Time still applies unconditionally beneath, so the graft interpolates to the new tod each frame.
-                if (td.MapWeatherId != lastAppliedPeerWeather || td.MapWeatherDonor != lastAppliedPeerDonor)
-                {
-                    // NB-44: split the peer's weather apply by INTENT. The map-load reassert ships forced=false (the zone's
-                    // deterministic native baseline); an explicit host pick (mapweather/setweather) ships forced=true.
-                    //   • forced=true  → SetWeatherOrGraft: the FULL machinery (foreign cram, day-night city graft, doodads).
-                    //                    This is a deliberate host choice and MUST be imposed verbatim on peers.
-                    //   • forced=false → SetWeatherNativeOnly: a PLAIN native write of the zone's own resolved byte, which
-                    //                    NEVER routes through the marching-graft branch. This is the Magna Glacies (1010) fix:
-                    //                    the old path called SetWeatherOrGraft even for the native load byte, and because the
-                    //                    dungeon "Fair Skies" byte carries a baked time-marching city set, IsTimeMarching()
-                    //                    was true → the peer grafted a bright day-night CITY sky over the host's fixed dungeon
-                    //                    one. We still APPLY on load (a synthetic load leaves a stale/generic sky otherwise —
-                    //                    the same reason the host's Reassert re-applies native), but via the native lever so
-                    //                    the deterministic byte lands as the plain native sky, matching the host.
-                    // Both branches CancelNativeSkyVerify (NB-43): the deferred black-rescue independently re-resolves the id
-                    // and MISFIRES on the sync path — a legitimately-dark dungeon sky scores as "black" and gets rescued into
-                    // the very city graft we're avoiding. The host arms no verify on its native load, so neither must the peer.
-                    if (td.MapWeatherForced)
-                        mapSettings.SetWeatherOrGraft(td.MapWeatherId, td.MapWeatherDonor);   // explicit pick: verbatim id + graft donor (0/0 == static)
-                    else
-                        mapSettings.SetWeatherNativeOnly(td.MapWeatherId);                    // native baseline: plain native write, never the marching graft
-                    mapSettings.CancelNativeSkyVerify();
-                    lastAppliedPeerWeather = td.MapWeatherId;
-                    lastAppliedPeerDonor = td.MapWeatherDonor;
-                }
-                // Single time path: freeze at the host's time when held, release to the real clock when not.
-                if (td.MapTimeForced) mapSettings.ApplyTime(td.MapEorzeaHour, td.MapEorzeaMinute);
-                else mapSettings.DisableTimeOverride();
-                // SINGLE-AUTHORITY BGM: the host broadcasts a RESOLVED concrete id (never 0). Mirror it VERBATIM - no
-                // peer-side GetDefaultBgm/live-read (that independent resolution caused the host#3/peer-Silence drift).
-                // Only (re)play on change so rapid epoch bumps (a time drag) don't restart the track.
-                if (td.MapBgmId != 0 && td.MapBgmId != lastAppliedPeerBgm)
-                    mapSettings.PlayBgm(td.MapBgmId);
-                lastAppliedPeerBgm = td.MapBgmId;
-                // S328aa: NPC scene-cleanup - engage the host's chosen NPC modes locally (despawn all / hide quest signs).
-                // The service is a persistent watch (NPCs stream in by proximity), started when either mode is on and
-                // stopped when both are off. Same host-authoritative broadcast + late-join replay as the rest of map-state.
-                DriveNpcVisibility(td.MapRemoveNpcs, td.MapHideQuestSigns, td.MapHiddenNpcDataIds);
-            }
-        };
+        // S326: peers apply the host's map-state from the host's stream (framework thread; StateApplyService bounces it).
+        stateApply.ApplyMapState = td => mapControl.ApplyHostState(td);
         // S291: once the deferred home-restore settles the actor at home, drop the packet filter. Held up
         // through the entire reload+restore so the server can't snap us back to the stale foreign-zone
         // position (the air-stop fling). This is the Hyperborea firewall-after-revert ordering, adapted
@@ -528,7 +476,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             if (packetFilter.IsActive)
             {
                 packetFilter.Disable();
-                chat.Print("[HMSync] Packet filter OFF.");
+                chat.Print("[HMSync] 封包过滤已关闭。");
             }
 
             // v0.7.419 - SERVER-ACKNOWLEDGED STANDUP. The filter prevented us from telling the
@@ -570,13 +518,6 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         noclip.SpeedMultiplier = () => config.NoclipSpeedMultiplier;
         noclip.BoostAllowed = () => zoneLoad.IsZoneLoaded && packetFilter.IsActive;
         carpet.TransitionGuard = () => zoneLoad.IsTransitioning;
-        // 浮空地板与自由飞行都每帧改写角色位置，同时开会互相拉扯（掉落、被拉回），两者互斥。
-        carpet.Enabling = () =>
-        {
-            if (!noclip.NoclipActive) return;
-            noclip.ToggleNoclip();
-            chat.Print("[HMSync] 已开启浮空地板，自由飞行已关闭。");
-        };
         // S320: carpet is map-specific and must not carry across a zone load (you'd glide flat off the
         // first staircase on arrival). Turn it OFF + notify on ANY zone change - HMS-driven (/hms load)
         // or external (normal teleport / zone line). /hms stop|leave is handled in DoLeaveInternal.
@@ -594,21 +535,11 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             OnLoadCutscene = idx => RunOnMainThread(() =>
             {
                 if (idx < 0 || idx >= cutscene.Stages.Count) return;
-                if (TryReuseLoadedEx6Stage(cutscene.Stages[idx])) return;   // 同一张 8.0 地图不重建场景（重建会在 CreateScene 内崩溃）
-                if (!CheckEarlyAccessLoad(cutscene.Stages[idx])) return;   // 8.0 抢先地图：资源未就绪时拦截，不进黑屏
-                uint donor = clientState.TerritoryType != 0 ? clientState.TerritoryType : 1u;   // current zone as the donor
-                if (!relay.IsSessionActive) DoStartSolo();                 // solo-if-idle, mirrors DoQuickLoad
-                if (relay.IsSessionActive)
-                {
-                    var stage = cutscene.Stages[idx];
-                    // 房客无权换图：LoadStage 会先写 ActiveStageBg 再被 DoLoad 拒绝，残留的 ex6 标记会让老地图读到 8.0 公共资源。
-                    if (stage.EarlyAccess && !relay.HasMapAuthority) { chat.Print("[HMSync] Only the host can load zones."); return; }
-                    pendingAutoCarpetForEx6 = stage.EarlyAccess;
-                    pendingEx6Load = stage.EarlyAccess;
-                    dressing.Arm(stage.DressingRow);   // b260: rides the zone change LoadStage triggers (0 = plain stage)
-                    cutscene.LoadStage(stage, donor, DoLoad);   // DoLoad brings up the filter
-                    dressing.Disarm();                 // consumed by ZoneWillChange if the load ran; dropped if it aborted
-                }
+                var stage = cutscene.Stages[idx];
+                if (TryReuseLoadedEx6Stage(stage)) return;   // 同一张 8.0 地图不重建场景（重建会在 CreateScene 内崩溃）
+                if (!CheckEarlyAccessLoad(stage)) return;     // 8.0 抢先地图：资源未就绪时拦截，不进黑屏
+                if (!relay.IsSessionActive) DoStartSolo();    // solo-if-idle, mirrors DoQuickLoad
+                if (relay.IsSessionActive) StartStageLoad(stage);
             }),
             CutsceneEntries = cutscene.Stages.Select((st, i) => new HMSyncUI.CutsceneEntry
             {
@@ -633,10 +564,10 @@ public sealed class HMSyncPlugin : IDalamudPlugin
                                 else installedPlugins.Open(n, "H" + n, "HM-" + n); },
             CanLoad = () => relay.HasMapAuthority,
             RunCommand = (sub, arg) => RunCommandFromUI(sub, arg),
-            CanUseEmote = CanUseEmoteSafe,   // S322: lets the Emotes tab grey locked rows out of session
-            CanUseMinion = CanUseMinionSafe, // S322: same for the Minions tab
-            CanUseOrnament = CanUseOrnamentSafe, // S322k: same for the Accessories tab
-            CanUseMount = CanUseMountSafe,    // S323c: same for the Mounts tab
+            CanUseEmote = cosmetics.CanUseEmote,   // S322: lets the Emotes tab grey locked rows out of session
+            CanUseMinion = cosmetics.CanUseMinion, // S322: same for the Minions tab
+            CanUseOrnament = cosmetics.CanUseOrnament, // S322k: same for the Accessories tab
+            CanUseMount = cosmetics.CanUseMount,    // S323c: same for the Mounts tab
             Carpet = carpet,   // S315: Carpet tab binds live to the service
             Ex6Redirect = ex6Redirect,   // 8.0 抢先页：内置挂载器状态
             ReloadEx6Assets = ReloadEx6Assets,
@@ -647,8 +578,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             CurrentRealTerritory = () => clientState.TerritoryType,   // b220: out-of-session weather presets act on the REAL zone we stand in
             CurrentStageName = () => zoneLoad.ActiveStageBg != null ? cutscene.GetStageName(zoneLoad.ActiveStageBg) : null,   // v0.7.340: cutscene name for the Zone: header
             CurrentStageTag = () => zoneLoad.ActiveStageBg != null ? StageTagFromBg(zoneLoad.ActiveStageBg) : null,   // NB-37: cutscene's OWN tag (e3e4) for the Zone: header paren, not the donor territory id
-            MovementAllowed = () => MovementEnableAllowed(),        // v0.7.262: one gate for all movement buttons
-            MovementResearchAllowed = () => MovementResearchAllowed(), // v0.7.445: stricter gate for fly/noclip (teleport)
+            MovementResearchAllowed = () => movement.CanMove, // v0.7.445: stricter gate for fly/noclip (teleport)
             PacketFilterActive = () => packetFilter.IsActive,       // S326e/f: packet-filter status (now a status dot)
             DebugMode = () => config.ShowDebugCommands,
             SetDebugMode = v => { config.ShowDebugCommands = v; config.Save(); detector.DebugTrace = v; stateApply.DebugTrace = v; zoneLoad.DebugMode = v; },
@@ -664,20 +594,10 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             ActiveRelayUrl = () => relay.IsConnected ? relay.ConnectedUrl : "",    // active endpoint (only when connected)
             SayOpcodeState = () => (config.SayOutboundOpcode, config.SayInboundOpcode, config.SayOpcodesVerified, config.SayOpcodesGameVersion),
             SetSayOpcodes = (o, i) => { config.SayOutboundOpcode = o; config.SayInboundOpcode = i; config.Save(); },
-            VerifySayOpcodes = () =>
-            {
-                config.SayOpcodesVerified = true;
-                config.SayOpcodesGameVersion = GetGameVersion();
-                config.Save();
-                sayDriftBanner = false;
-                packetFilter.ConfigureSayOpcodes(config.SayOutboundOpcode, config.SayInboundOpcode);
-                if (packetFilter.IsActive) { packetFilter.PassSayChat = true; packetFilter.PassSayChatOut = true; }
-                chat.Print("[HMSync] Say opcodes marked verified for game version " + config.SayOpcodesGameVersion +
-                    (packetFilter.IsActive ? ". Passthrough re-armed." : ". Passthrough will arm next session."));
-            },
-            RelearnSayOpcodes = () => DoSayFind("RELEARN"),
-            SayDriftBanner = () => sayDriftBanner,
-            DismissSayDriftBanner = () => sayDriftBanner = false,
+            VerifySayOpcodes = () => sayPassthrough.VerifyManually(),
+            RelearnSayOpcodes = () => sayPassthrough.StartRelearn(),
+            SayDriftBanner = () => sayPassthrough.DriftBanner,
+            DismissSayDriftBanner = () => sayPassthrough.DismissDriftBanner(),
             MonikerAvailable = () => moniker.Available,
             HdmAvailable = () => hdm.Available,
             AccentChanged = () => hmsProvider.NotifyAccentChanged(),   // push HMSync.AccentChanged on accent commit (drops the consumer's poll lag)
@@ -694,22 +614,18 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             FlyActive = () => noclip.FlightActive,                  // S326m: folded movement toggle states
             NoclipActive = () => noclip.NoclipActive,
             CarpetActive = () => carpet.On,
-            HereCoords = () => ReadHereCoords(),                    // S326m: spawn management
-            LivePosition = () => ReadLivePosition(),
-            OnTeleport = pos => RunOnMainThread(() => DoTeleport(pos)),
-            OnTeleportForward = units => RunOnMainThread(() => DoTeleportForward(units)),
-            OnReturnToSpawn = () => RunOnMainThread(ReturnToSpawn),
-            CaptureSpawnFor = terr => CaptureSpawn(terr),
+            HereCoords = () => movement.ReadHereCoords(),                    // S326m: spawn management
+            LivePosition = () => movement.ReadLivePosition(),
+            OnTeleport = pos => RunOnMainThread(() => movement.Teleport(pos)),
+            OnTeleportForward = units => RunOnMainThread(() => movement.TeleportForward(units)),
+            OnReturnToSpawn = () => RunOnMainThread(movement.ReturnToSpawn),
+            CaptureSpawnFor = terr => movement.CaptureSpawn(terr),
             // CN port: map-effect panel
             GetMapEffectSlots = terr => mapEffects.GetZoneSlots(terr),
             GetZoneAreas = terr => mapEffects.GetZoneAreas(terr),
-            ApplyMapEffectTimeline = (slot, state, tl) => RunOnMainThread(() =>
-            {
-                ShowMapEffectObject(zoneLoad.CurrentLoadedZone, slot);
-                mapEffects.Apply(slot, state, tl);
-            }),
-            SetMapEffectObjectsHidden = (terr, hide) => RunOnMainThread(() => SetMapEffectObjectsHidden(terr, hide)),
-            MapEffectObjectsHiddenCount = () => meHidden.Count,
+            ApplyMapEffectTimeline = (slot, state, tl) => RunOnMainThread(() => mapEffectScene.ApplyEffect(slot, state, tl)),
+            SetMapEffectObjectsHidden = (terr, hide) => RunOnMainThread(() => mapEffectScene.SetObjectsHidden(terr, hide)),
+            MapEffectObjectsHiddenCount = () => mapEffectScene.HiddenObjectCount,
             GetSceneLayers = terr => mapEffects.GetSceneLayers(terr),
             GetZoneWeathers = terr => mapEffects.GetZoneWeathers(terr),
             GetLayoutKeys = terr => mapEffects.GetLayoutKeys(terr),
@@ -721,28 +637,8 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             LoadLayoutKey = (terr, key) => RunOnMainThread(() => LoadWithLayoutKey(terr, key)),
             // 与原生/显示一致：外来预设或嫁接生效时引擎字节仍是本图原生值，用 GetDisplayWeather 才能让环境天气按钮正确高亮。
             ActiveWeather = () => mapSettings.GetDisplayWeather(),
-            ApplyEnvWeather = id => RunOnMainThread(() =>
-            {
-                // 联机访客无权改房间天气。
-                if (relay.IsSessionActive && !relay.HasMapAuthority) return;
-                if (id != 0 && !mapSettings.IsWeatherInLoadedBank(id))
-                {
-                    chat.Print("[HMSync] 天气 " + id + " 不在当前天气库中，已跳过写入。");
-                    return;
-                }
-                // 环境天气按钮：原生写入（SetWeatherNativeOnly 会先停掉 cram/graft），并记为显式指定；
-                // Reassert 会按 WeatherForced 保留该选择，同时继续完成本图 BGM 与 NPC 隐藏缓存初始化。
-                mapSettings.SetWeatherNativeOnly(id);
-                config.MapWeatherId = id;
-                config.MapWeatherDonor = 0;
-                config.MapWeatherForced = true;
-                mapSettings.WeatherForced = true;
-                if (MapApplyLive)
-                {
-                    PushMapState(id, 0, weatherForcedOverride: true);
-                    ArmMapNudge(id, 0);
-                }
-            }),
+            ApplyEnvWeather = id => RunOnMainThread(() => mapControl.PickEnvWeather(id)),
+            ApplyWeather = cmd => RunOnMainThread(() => mapControl.ApplyWeather(cmd)),
             GetBuiltinPresets = terr => mapEffects.GetBuiltinPresets(terr),
             SetSceneLayerHidden = (layer, hide) => RunOnMainThread(() => zoneLoad.ApplyIdSet(layer.InstanceIds, hide, "LAYER " + layer.Name)),
             EnsureMapEffectSnapshot = terr => mapEffects.EnsureInitialSnapshot(terr),
@@ -755,60 +651,44 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             GetZoneFestivals = terr => mapEffects.GetZoneFestivals(terr),
             GetActiveFestivals = () => mapEffects.GetActiveFestivals(),
             SetFestivals = list => RunOnMainThread(() => mapEffects.SetFestivals(list)),
-            SavePhasePreset = (terr, name, layers) => RunOnMainThread(() => SavePhasePreset(terr, name, layers)),
-            ApplyPhasePreset = preset => RunOnMainThread(() => ApplyPhasePreset(preset)),
+            SavePhasePreset = (terr, name, layers) => RunOnMainThread(() => mapEffectScene.SavePhasePreset(terr, name, layers)),
+            ApplyPhasePreset = preset => RunOnMainThread(() => mapEffectScene.ApplyPhasePreset(preset)),
             DeletePhasePreset = (terr, preset) =>
             {
                 if (config.MapPhasePresets.TryGetValue(terr, out var l)) { l.Remove(preset); config.Save(); }
             },
             MapEffectState = slot => mapEffects.GetCurrentState(slot),
             MapEffectDirectorReady = () => mapEffects.DirectorReady,
-            ApplyMapEffect = (slot, state) => RunOnMainThread(() =>
-            {
-                ShowMapEffectObject(zoneLoad.CurrentLoadedZone, slot);
-                mapEffects.Apply(slot, state);
-            }),
+            ApplyMapEffect = (slot, state) => RunOnMainThread(() => mapEffectScene.ApplyEffect(slot, state)),
             SetMapEffectsEnabled = on => { config.EnableMapEffects = on; zoneLoad.MapEffectsEnabled = on; config.Save(); },
-            RevertSpawnFor = terr => RevertSpawn(terr),
-            // v0.7.230: stage-aware. On a swap cutscene stage the user spawn lives in UserStageSpawns keyed by bg
-            // (not UserSpawns keyed by the shared donor id), so a plain UserSpawns[terr] check reported "no spawn" and
-            // greyed the reset button even though one was set - and it couldn't be cleared. Check the active stage bg
-            // first, then fall back to territory.
-            HasUserSpawn = terr =>
-                (zoneLoad.ActiveStageBg != null && config.UserStageSpawns.ContainsKey(zoneLoad.ActiveStageBg))
-                || config.UserSpawns.ContainsKey(terr),
-            BgmNowPlaying = () => config.MapBgmId == 0 ? "" : mapSettings.BgmName(config.MapBgmId),
-            // S327g: the SINGLE host time-set path. Silent (no chat) - updates config, applies locally (freeze or
-            // release via the Brio hook), and pushes map-state (bumps the epoch) so peers get this exact value on the
-            // next transform. Called on drag (every frame), Freeze, and reset - one path, no spam, no separate mirror.
-            SetHostTime = (h, m, forced) =>
-            {
-                ApplyHostTimeLocal(h, m, forced);
-                PushMapState();   // bump epoch → rides the next transform to peers
-                config.Save();
-            },
+            RevertSpawnFor = terr => movement.RevertSpawn(terr),
+            HasUserSpawn = terr => movement.HasUserSpawn(terr),   // v0.7.230：过场舞台按 bg 查，见 MovementController
+            BgmNowPlaying = () => mapControl.BgmNowPlaying(),
+            // S327g: the SINGLE host time-set path (drag / Freeze / reset). Silent; config is saved after a short delay.
+            SetHostTime = (h, m, forced) => mapControl.SetHostTime(h, m, forced),
             // 拍照收藏夹：抓取在 UI 绘制期间同步执行（主线程）；载入要触发场景加载，排到主线程队列。
-            CapturePhotoBookmark = req => CapturePhotoBookmark(req),
-            LoadPhotoBookmark = bm => RunOnMainThread(() => LoadPhotoBookmark(bm)),
-            EmotePlaying = () => IsEmotePlaying(),                  // S326p: dynamic action-button states
-            MinionOut = () => CurrentMinionId() != 0,
-            OrnamentOut = () => CurrentOrnamentId() != 0,
-            MountOut = () => CurrentMountId() != 0,
+            CapturePhotoBookmark = req => bookmarks.Capture(req),
+            LoadPhotoBookmark = bm => RunOnMainThread(() => bookmarks.Load(bm)),
+            EmotePlaying = () => cosmetics.IsEmotePlaying(),                  // S326p: dynamic action-button states
+            MinionOut = () => cosmetics.CurrentMinionId() != 0,
+            OrnamentOut = () => cosmetics.CurrentOrnamentId() != 0,
+            MountOut = () => cosmetics.CurrentMountId() != 0,
             SessionParticipants = BuildParticipantList,             // S326f: Wholist-style participant table
             SummonPeer = peerId => DoSummonPeer(peerId),            // S326f: host summons a peer to their position
             KickPeer = peerId => DoKickPeer(peerId),                // S326f: host removes a peer from the room
             TransferHost = peerId => DoTransferHost(peerId),        // S326h: host hands the session to a peer
-            TeleportToPeer = peerId => RunOnMainThread(() => DoTeleportToPeer(peerId)),  // local self-move to a peer's spot
+            TeleportToPeer = peerId => RunOnMainThread(() => movement.TeleportToPeer(peerId)),  // local self-move to a peer's spot
             // NB-20: granular NPC hide (dot-lens picker). Enumeration runs during UI Draw (main thread) so direct object
             // access is safe; toggle/restore route through the main thread + host-authoritative push.
-            EnumerateNpcDots = BuildNpcDotList,
-            ToggleNpcHide = id => RunOnMainThread(() => ToggleHiddenNpc(id)),
-            RestoreNpcHides = () => RunOnMainThread(() => RestoreHiddenNpcs()),
+            EnumerateNpcDots = mapControl.BuildNpcDots,
+            ToggleNpcHide = id => RunOnMainThread(() => mapControl.ToggleHiddenNpc(id)),
+            RestoreNpcHides = () => RunOnMainThread(() => mapControl.RestoreHiddenNpcs()),
             HiddenNpcCount = () => config.MapHiddenNpcDataIds.Count,
             CanEditNpcHides = () => relay.HasMapAuthority && zoneLoad.IsZoneLoaded,
             StageLightsActive = () => lightsOut.StageLightsSuppressed,   // b213: Map-control "Toggle ambient lights" checkbox mirror
             VfxHidden = () => lightsOut.VfxSuppressed,                    // b213: Map-control "Hide VFX" checkbox mirror
         };
+        mapEffectScene.HideOpeningLayers = ui.HideOpeningLayers;   // 堆叠阶段场地的开场图层由界面隐藏
         // NB-33: the Cutscenes chip snapshots CutsceneEntries once (in the initializer above). The venue
         // auto-detection runs on a background thread and finishes seconds later, so rebuild that snapshot on
         // its completion signal (marshalled to the framework thread) - otherwise detected venues never show.
@@ -852,7 +732,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
 
         // v0.7.448: if a prior session crashed with maps still auto-revealed, a pending-restore file exists.
         // Replay those restores once the discovery manager is live (deferred poll), then delete the file.
-        ArmRevealCrashRecovery();
+        mapReveal.ArmCrashRecovery();
 
 #if HMS_TESTING
         // NB-11 / NB-22: TESTING-BUILD ONLY. The testing build registers ONLY "/hmst" (hms + t for testing) and NOT
@@ -884,9 +764,6 @@ public sealed class HMSyncPlugin : IDalamudPlugin
 
     // Teleport hold - a one-shot SetPosition gets re-grounded/reverted by the engine each tick (which is why noclip
     // writes every frame), so we force the target for a few frames to make it stick.
-    private System.Numerics.Vector3? teleportHoldTarget;
-    private float? teleportHoldRotation;   // 非空时传送保持期间同时保持朝向
-    private int teleportHoldFrames;
     private int retOriginFrames;   // v0.7.328: post-return re-assert window for restoring peer origin positions
     private System.Collections.Generic.List<(ushort idx, System.Numerics.Vector3 pos, float? rot)> retPeerOrigins = new();
     private System.Collections.Generic.List<int> retDisguisedIndices = new();   // b212: peer bodies to re-revert after the return settles (the reload re-asserts HDM disguises)
@@ -920,12 +797,12 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         }
 
         // Apply an in-progress teleport for a few frames so the engine's re-grounding doesn't revert it.
-        if (teleportHoldFrames > 0 && teleportHoldTarget.HasValue) { ApplyTeleportHold(); teleportHoldFrames--; }
+        movement.Tick();
 
         dressing.Tick();   // b260: land the cutscene dressing once the map settles; ready-gates spawned models
-        TickMapEffectObjectHide();
+        mapEffectScene.Tick();
         TickKeyedLoad();
-        TickPendingBookmark();   // 拍照收藏：跨场景载入时，等加载稳定后还原机位/天气/时间/机关
+        bookmarks.Tick();   // 拍照收藏：跨场景载入时，等加载稳定后还原机位/天气/时间/机关
 
         // b195: drive lobby nameplate sync (broadcast our Moniker name + apply peers' names while out of a map). Self-
         // gating: no-op unless config.SyncLobbyNameplates && connected && room-joined && NOT in a loaded map.
@@ -1093,108 +970,18 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         if (pendingAutoCarpetForEx6 && zoneLoad.IsZoneLoaded && !zoneLoad.IsTransitioning && objectTable.LocalPlayer != null)
         {
             pendingAutoCarpetForEx6 = false;
-            // 自由飞行中不自动开：开启浮空地板会关掉自由飞行，换图后突然掉下去。
+            // 穿墙中不自动开：开启浮空地板会关掉穿墙，换图后突然掉下去。
             if (EarlyAccessEx6.IsEx6StageBg(zoneLoad.ActiveStageBg) && !carpet.On && !noclip.NoclipActive)
             {
                 carpet.Enable();
-                chat.Print("[HMSync] 已为 8.0 抢先地图自动开启浮空地板（防止跑分包局部碰撞缺失），随时可在「浮空地板」页关闭。");
+                chat.Print("[HMSync] 已为 8.0 抢先地图自动开启浮空地板（防止跑分包局部碰撞缺失），随时可在「角色 → 移动与外观」关闭。");
             }
         }
 
-        // S326h: re-assert host map-state a short while AFTER a load settles. A zone/map load can clobber weather+time
-        // (the load writes its own environment), so setting them before/during the load doesn't stick - we re-apply
-        // once the load has settled. mapReassertCountdown is armed on load (ArmMapReassert) and on the host only.
-        if (mapReassertCountdown > 0)
-        {
-            mapReassertCountdown--;
-            if (mapReassertCountdown == 0 && relay.HasMapAuthority)
-            {
-                // NB-25 WEATHER SETTLE-RACE FIX - two hardening changes over the old "blind countdown → Reassert →
-                // PushMapState()":
-                //   (1) The 150-frame countdown is a lower-bound settle DELAY, not the trigger. A slow/big load can
-                //       exceed 2.5s, and reasserting against a not-yet-loaded zone resolves weather/BGM against the
-                //       WRONG (stale) territory. So HOLD (re-arm to 1) until the zone has actually finished loading -
-                //       exactly the guard the guest re-apply path below already has.
-                //   (2) Broadcast the RESOLVED weather, not the live displayed byte. Reassert() now returns the
-                //       concrete id it engaged (held-legal pick, else the zone's deterministic native), and we hand
-                //       THAT to PushMapState as the override. That skips GetActiveWeather() (EnvManager+0x26), whose
-                //       displayed value LAGS the load and could ship a stale/transition sky to peers ("weather not
-                //       uniform on load"). Same verbatim-broadcast principle the explicit-pick path uses (v0.7.475).
-                if (!zoneLoad.IsZoneLoaded)
-                {
-                    mapReassertCountdown = 1;   // zone still loading - hold and re-check next frame
-                }
-                else
-                {
-                    // NB-20: swap the effective NPC-hide cache to THIS map's saved per-map prefs BEFORE the push, so the
-                    // host's recorded hide-all / hide-markers / granular set for the loaded map re-apply and broadcast.
-                    config.LoadNpcHideCache(zoneLoad.CurrentLoadedZone);
-                    byte resolvedWeather = mapSettings.Reassert(zoneLoad.CurrentLoadedZone);   // engages locally + returns the resolved id
-                    PushMapState(resolvedWeather);   // broadcast the RESOLVED map-state (deterministic weather, BGM) - not a lagging live read
-                    log.Debug("[HMSync] [WX-REASSERT] host reassert broadcast: zone=" + zoneLoad.CurrentLoadedZone
-                        + " resolvedWeather=" + resolvedWeather + " (" + mapSettings.WeatherName(resolvedWeather) + ")");
-                }
-            }
-        }
+        // S326h / NB-40 / S327j: post-load map-state reassert, weather nudge, guest re-apply, deferred config save.
+        mapControl.Tick();
 
-        // NB-40: host-set-weather nudge. Re-broadcast the last explicit pick a couple more times (fresh epoch each) to
-        // defeat a dropped/not-yet-ready first delivery. Host-only; idempotent on peers (change-guard). Self-cancels if a
-        // load re-arms the reassert (ArmMapReassert → CancelMapNudge) so we never re-ship the previous map's sky.
-        if (mapNudgeCountdown > 0)
-        {
-            mapNudgeCountdown--;
-            if (mapNudgeCountdown == 0)
-            {
-                if (relay.HasMapAuthority) PushMapState(mapNudgeWeather, mapNudgeDonor);
-                if (--mapNudgeReps > 0) mapNudgeCountdown = 20;   // schedule the next repeat
-            }
-        }
-
-        // S327j: guest post-load map-state re-apply. When it fires, clear the applied-epoch so the next transform
-        // re-applies the host's held time/weather/BGM to the freshly-loaded map.
-        if (guestMapReapplyCountdown > 0)
-        {
-            guestMapReapplyCountdown--;
-            // S328ab: don't fire the re-apply until the zone is ACTUALLY loaded. A blind countdown can hit 0 mid-load,
-            // where ApplyMapState skips the live write (IsZoneLoaded false) but still consumes the epoch → the state
-            // never lands. Hold the countdown (re-arm to 1) while the zone is still loading so the forced re-apply lands
-            // on a loaded map. The countdown is just a lower bound / settle delay now, not the trigger.
-            if (guestMapReapplyCountdown == 0 && !relay.HasMapAuthority)
-            {
-                if (zoneLoad.IsZoneLoaded)
-                    stateApply.ForceMapStateReapply();   // re-apply the host's (resolved, concrete) map-state on the next transform
-                else
-                    guestMapReapplyCountdown = 1;         // not loaded yet - check again next frame
-            }
-        }
-
-        // v0.7.448: AUTO MAP REVEAL, settle-gated. Armed on every HMS load (ArmMapReveal) for host AND guest -
-        // both load the zone and each reveals its OWN HUD fog locally. Like the guest re-apply above, hold the
-        // countdown until the zone is actually loaded AND the agent's CurrentMapId has caught up, so we reveal
-        // the RIGHT map (a blind countdown could fire mid-load on the stale/previous map). Purely local; the
-        // original bytes are snapshotted for restore-on-exit + crash recovery inside AutoRevealMap.
-        if (mapRevealCountdown > 0)
-        {
-            mapRevealCountdown--;
-            if (mapRevealCountdown == 0)
-            {
-                if (zoneLoad.IsZoneLoaded)
-                {
-                    uint mapId = 0;
-                    unsafe
-                    {
-                        var agent = FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentMap.Instance();
-                        if (agent != null) mapId = agent->CurrentMapId;
-                    }
-                    if (mapId != 0) AutoRevealMap(mapId);
-                    else mapRevealCountdown = 1;   // agent not ready - check again next frame
-                }
-                else
-                {
-                    mapRevealCountdown = 1;        // zone not loaded yet - hold
-                }
-            }
-        }
+        mapReveal.Tick();   // v0.7.448: 载入稳定后揭示小地图迷雾
 
         // S327j: the old per-frame time-override lifecycle block was REMOVED here. It was the mystery disabler: it
         // gated "want time held" on `relay.IsHost`, so on a PEER (IsHost=false) it hit the else-branch and called
@@ -1217,7 +1004,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         {
             filterDropHandled = true;
             log.Warning("[HMSync] Packet filter dropped while a virtual map was loaded - emergency return to origin + session end.");
-            chat.PrintError("[HMSync] Lost protection on a virtual map. Returning you to safety and ending the session.");
+            chat.PrintError("[HMSync] 虚拟地图上的保护已失效，正在把你送回安全位置并结束会话。");
             DoLeaveInternal(silent: true);
         }
         else if (packetFilter.IsActive || !relay.IsSessionActive)
@@ -1227,80 +1014,10 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         }
     }
 
-    // S326: arm the post-load map-state re-assert (~2.5s at 60fps, comfortably after the furniture de-draw settle so
-    // the environment has finished loading). Called after a successful load/host-load.
-    private int mapReassertCountdown;    private int guestMapReapplyCountdown;   // S327j: after a guest zone-load, force map-state (held time) re-apply
-    private uint lastAppliedPeerBgm;   // S327g: guest-side last-applied BGM id (idempotent apply - don't restart music every epoch bump)
-    private int lastAppliedPeerWeather = -1;   // b184: guest-side last-applied (weather,donor) — idempotent graft engage so a host time-drag
-    private uint lastAppliedPeerDonor = uint.MaxValue;   //       (epoch bump every frame) doesn't re-import the keyframe set / restart the graft each frame
     private bool wasBetweenAreas;   // b295: rising edge = a real zone change is starting
     private uint lastCramTerritory = uint.MaxValue;   // b105: last-seen real TerritoryType, for the weather-cram auto-disarm on zone change
     private bool wasLoggedIn;   // b113: prior-frame login state, for the session-end weather sanitise on logout
     private bool filterDropHandled;   // S326h: latch so the packet-filter-drop emergency return fires once
-
-    // NB-40: host-set-weather BROADCAST NUDGE. A single HOST-lane epoch is fire-and-forget: if that one emit is dropped
-    // in transit, or a peer is momentarily not-ready (mid-transition), the pick silently never lands ("occasionally host
-    // set weather wouldn't broadcast once set"). This is the "peers need a nudge" hardening we already learned the hard
-    // way for the plain-weather path. After an explicit host weather pick we re-broadcast the SAME verbatim (weather,donor)
-    // a couple more times over ~0.7s, each bumping a fresh epoch. Re-application is idempotent on peers (the
-    // lastAppliedPeerWeather change-guard skips an unchanged sky), so the extra epochs cost nothing when the first
-    // already landed, and self-correct the peer that missed it. Values are the explicit pick (not a live read) so a
-    // graft/None/debug id ships verbatim on every repeat, exactly as the first push did.
-    private int mapNudgeCountdown; private int mapNudgeReps;
-    private byte? mapNudgeWeather; private uint? mapNudgeDonor;
-    private void ArmMapNudge(byte? weather, uint? donor)
-    {
-        mapNudgeWeather = weather; mapNudgeDonor = donor;
-        mapNudgeReps = 2; mapNudgeCountdown = 20;   // ~0.33s to first repeat at 60fps, then again
-    }
-    private void CancelMapNudge() { mapNudgeReps = 0; mapNudgeCountdown = 0; }
-
-    private void ArmMapReassert() { mapReassertCountdown = 150; CancelMapNudge(); }   // a load re-pushes fresh; drop any stale per-pick nudge so we never re-ship the old map's sky
-
-    // v0.7.448: arm the settle-gated auto map-reveal (consumed in the tick loop). Same ~2.5s lower bound as
-    // the reassert; the tick holds it until the zone + agent are actually ready, so the value is just a floor.
-    private int mapRevealCountdown;
-    private void ArmMapReveal() => mapRevealCountdown = 150;
-
-    // S328aa: engage/disengage the NPC scene-cleanup service from the two host modes. Start when either mode is on,
-    // stop (restoring every NPC) when both are off, and push mode changes through live. Called from the map-state apply
-    // (peers + host) and from Reassert (host/solo local engage) so despawn/quest-sign-hide behaves exactly like the
-    // rest of the map-state backbone - host-authoritative, broadcast, late-join-replayed, solo-compatible.
-    private void DriveNpcVisibility(bool despawn, bool hideQuestSigns, uint[]? granularHidden = null)
-    {
-        bool anyGranular = granularHidden != null && granularHidden.Length > 0;
-        if (despawn || hideQuestSigns || anyGranular)
-        {
-            npcVisibility.SetModes(despawn, hideQuestSigns, granularHidden);
-            npcVisibility.Start();   // idempotent; SetModes already re-applied if it was already running
-        }
-        else
-        {
-            npcVisibility.Stop();    // all off → restore all NPCs
-        }
-    }
-
-    // NB-20: snapshot the currently-rendered EventNpcs for the dot-lens picker overlay. Runs during UI Draw (main
-    // thread), so direct native access is safe. Only NPCs with a live DrawObject (streamed/rendered) are included -
-    // phantoms (logic shells with no render) would give un-clickable dots. Name from the object table; DataId = BaseId
-    // (the ENpcResident row, the stable synced identity). Hidden flag mirrors the current map's granular set so a hidden
-    // NPC still shows a (red) dot to un-hide it.
-    private unsafe IReadOnlyList<HMSyncUI.NpcDotInfo> BuildNpcDotList()
-    {
-        var list = new List<HMSyncUI.NpcDotInfo>();
-        foreach (var obj in objectTable)
-        {
-            if (obj.ObjectKind != Dalamud.Game.ClientState.Objects.Enums.ObjectKind.EventNpc) continue;
-            var native = (FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)obj.Address;
-            if (native == null || native->DrawObject == null) continue;   // not rendered → skip (no clickable dot)
-            uint dataId = native->BaseId;
-            if (dataId == 0) continue;   // director-spawned actors with no stable DataId can't be hidden/synced
-            var pos = obj.Position;
-            pos.Y += 1.0f;   // lift the dot toward head height for an easier click target
-            list.Add(new HMSyncUI.NpcDotInfo(pos, dataId, obj.Name.TextValue ?? "", config.MapHiddenNpcDataIds.Contains(dataId)));
-        }
-        return list;
-    }
 
     private bool uiWasOpen;
 
@@ -1327,51 +1044,6 @@ public sealed class HMSyncPlugin : IDalamudPlugin
     }
 
     private void RunOnMainThread(Action action) => mainThreadQueue.Enqueue(action);
-
-    // CN port: auto-hide map-effect slot objects after a load settles (see HMSyncConfig.HideMapEffectObjects).
-    private uint meHideZone;
-    private int meHideDelay;
-    private readonly HashSet<uint> meHidden = new();
-    private uint meLoadGeneration;
-
-    private void TickMapEffectObjectHide()
-    {
-        uint zone = zoneLoad.IsZoneLoaded && !zoneLoad.IsTransitioning ? zoneLoad.CurrentLoadedZone : 0;
-        // IsTransitioning falls back within the loading frame, so reloads and stage hops are seen by the generation.
-        if (zone != meHideZone || zoneLoad.LoadGeneration != meLoadGeneration)
-        {
-            meHidden.Clear();   // LoadZone already dropped the holds
-            mapEffects.InvalidateSnapshot();
-            meLoadGeneration = zoneLoad.LoadGeneration;
-            meHideZone = zone;
-            meHideDelay = zone != 0 ? 60 : 0;   // ~1s for the layout to stream in
-            meOpeningPending = zone != 0 && config.EnableMapEffects;
-            meOpeningDelay = 120;   // ~2s after the load settles
-            return;
-        }
-        // Opening states: a retail zone-in gets a snapshot that puts every slot at rest (FRU: all 4). A client-side load
-        // never receives it, so every gimmick shows its default timeline. Apply it once the director is up.
-        // Wait until the layout's SharedGroups have streamed in: a state written before its SGB instance exists is
-        // stored but its timeline never plays, so the gimmick later appears in its default look (live-observed: FRU
-        // hourglasses stayed visible after an immediate apply). AnoMech likewise retries until the director is ready.
-        if (meOpeningPending && zone != 0 && mapEffects.DirectorReady)
-        {
-            if (meOpeningDelay > 0) meOpeningDelay--;
-            else
-            {
-                meOpeningPending = false;
-                int n = mapEffects.ResetToInitial(zone);
-                if (n > 0) log.Information("[HMSync] [MAPEFFECT] opening states applied to " + n + " slot(s) in " + zone);
-            }
-        }
-        if (meHideDelay <= 0) return;
-        if (--meHideDelay > 0) return;
-        if (zone == 0) return;
-        var openingHidden = mapEffects.GetOpeningHiddenLayers(zone);
-        if (openingHidden.Count > 0) ui.HideOpeningLayers(zone, openingHidden);   // stacked phase arenas (TEA)
-        if (!config.HideMapEffectObjects) return;
-        SetMapEffectObjectsHidden(zone, true);
-    }
 
     // CN port: "story progress" / layout version reload. A same-zone reload is served a cached layout regardless of
     // the key (see DoCastTest), so when already in the target zone we hop through a small inn first, then load the
@@ -1437,16 +1109,6 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         keyedDelay = -1;
         ArmKeyAndLoad(keyedTarget, keyedKey, keyedStageBg, keyedDressing);
     }
-
-    // ── 拍照收藏夹 ──────────────────────────────────────────────────────────────────────────────────────────────
-    // 抓取：读当前场景、机位、天气时间、氛围和机关图层，生成一条 PhotoBookmark（UI 绘制期间调用，处在主线程）。
-    // 载入：已在同一场景时立刻还原状态；否则先加载场景，等加载、Reassert 和开场机关状态都落地后再还原，
-    // 避免 Reassert 把收藏里的天气、NPC 设置打回本图默认。
-    private PhotoBookmark? pendingBookmark;
-    private uint pendingBookmarkStartGen;
-    private int pendingBookmarkSettleFrames;
-    private int pendingBookmarkTimeout;     // 等待场景加载完成的帧数上限
-    private int pendingBookmarkHardCap;     // 整个流程的帧数上限，防止任何等待条件卡住
 
     private uint CurrentLayoutKeyValue() => zoneLoad.IsZoneLoaded && zoneLoad.CurrentLoadedZone == lastKeyZone ? LastLayoutKey : 0u;
 
@@ -1530,360 +1192,50 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         return cutscene.GetStageName(hash >= 0 ? key[..hash] : key) ?? StageTagFromBg(key);
     }
 
-    private PhotoBookmark CapturePhotoBookmark(PhotoBookmarkCaptureRequest req)
+    // ── 拍照收藏夹的场景接口（IBookmarkSceneHost），收藏本身见 Features/Bookmarks ──
+    string? IBookmarkSceneHost.CurrentStageKey() => CurrentStageKey();
+    uint IBookmarkSceneHost.CurrentLayoutKey() => CurrentLayoutKeyValue();
+    string IBookmarkSceneHost.StageDisplayName(string stageKey) => StageDisplayName(stageKey);
+    bool IBookmarkSceneHost.LayoutHopPending => keyedDelay >= 0;
+    uint IBookmarkSceneHost.LayoutHopZone => LayoutHopZone;
+    void IBookmarkSceneHost.ApplySceneLayers(uint zone, List<uint> hiddenLayerIds) => ui.ApplySceneLayers(zone, hiddenLayerIds);
+
+    bool IBookmarkSceneHost.StartSoloSession()
     {
-        bool loaded = zoneLoad.IsZoneLoaded;
-        bool live = MapApplyLive;
-        uint zone = zoneLoad.CurrentLoadedZone != 0 ? zoneLoad.CurrentLoadedZone : clientState.TerritoryType;
-        string? stageKey = CurrentStageKey();
-        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-
-        var bm = new PhotoBookmark
-        {
-            Name = req.Name,
-            Tag = req.Tag,
-            Note = req.Note,
-            CreatedAtUnix = now,
-            UpdatedAtUnix = now,
-            TerritoryId = zone,
-            StageBg = stageKey,
-            DressingRow = loaded ? dressing.ActiveRow : 0u,
-            LayoutKey = CurrentLayoutKeyValue(),
-            ZoneDisplayName = stageKey != null ? StageDisplayName(stageKey) : (zone != 0 ? mapSettings.GetZoneName(zone) : ""),
-            ApplyPosition = req.ApplyPosition,
-            ApplyWeather = req.ApplyWeatherTime,
-            ApplyTime = req.ApplyWeatherTime,
-            ApplyAtmosphere = req.ApplyAtmosphere,
-            ApplyMapEffects = req.ApplyMapEffects && loaded,   // 机关和图层只对已加载的虚拟地图有意义
-        };
-
-        var player = objectTable.LocalPlayer;
-        if (player != null)
-        {
-            var p = player.Position;
-            bm.Position = new[] { p.X, p.Y, p.Z, player.Rotation };
-        }
-        else bm.ApplyPosition = false;
-
-        // 天气：显示天气（外来预设/嫁接生效时是用户选的天气，而不是引擎里的本图原生字节）。嫁接来源只在房主实况下有效。
-        bm.WeatherId = mapSettings.GetDisplayWeather();
-        bm.WeatherDonor = live && mapSettings.IsWeatherOverridden ? config.MapWeatherDonor : 0u;
-        bm.WeatherNative = !mapSettings.IsWeatherOverridden && bm.WeatherDonor == 0;
-
-        var (h, m) = mapSettings.GetEorzeaTimeOfDay();
-        bm.TimeFrozen = mapSettings.IsTimeOverridden() || (live && config.MapTimeForced);
-        bm.EorzeaHour = (ushort)Math.Clamp(h, 0, 23);
-        bm.EorzeaMinute = (byte)Math.Clamp(m, 0, 59);
-
-        bm.BgmId = live && config.MapBgmId != 0 ? config.MapBgmId : mapSettings.GetCurrentBgm();
-        bm.StageLightsOut = lightsOut.StageLightsSuppressed;
-        bm.HideVfx = lightsOut.VfxSuppressed;
-        bm.RemoveNpcs = loaded && config.MapRemoveNpcs;
-        bm.HideQuestSigns = loaded && config.MapHideQuestSigns;
-
-        // 机关与图层：与 SavePhasePreset 相同的收集逻辑。
-        if (loaded)
-        {
-            uint lz = zoneLoad.CurrentLoadedZone;
-            var slots = mapEffects.GetZoneSlots(lz);
-            foreach (var s in slots)
-            {
-                var st = mapEffects.GetCurrentState(s.Slot);
-                if (st.HasValue) bm.Effects.Add(new MapPhaseEffect { Slot = s.Slot, State = st.Value });
-            }
-            foreach (var (id, phase) in mapEffects.GetActiveFestivals())
-                bm.Festivals.Add(new MapPhaseFestival { Id = id, Phase = phase });
-            foreach (var s in slots)
-                if (s.LayoutId != 0 && !meHidden.Contains(s.LayoutId)) bm.ShownSlotObjects.Add(s.Slot);
-            bm.HiddenLayers = new List<uint>(req.HiddenLayers ?? new List<uint>());
-        }
-        return bm;
+        DoStartSolo();
+        return relay.IsSessionActive;
     }
 
-    private bool IsBookmarkSceneCurrent(PhotoBookmark bm)
+    bool IBookmarkSceneHost.LoadBookmarkScene(PhotoBookmark bm)
     {
-        if (!zoneLoad.IsZoneLoaded || zoneLoad.IsTransitioning) return false;
-        string? cur = CurrentStageKey();
-        if (!string.IsNullOrEmpty(bm.StageBg)) return cur == bm.StageBg;
-        return cur == null && zoneLoad.ActiveStageBg == null && zoneLoad.CurrentLoadedZone == bm.TerritoryId
-               && (bm.LayoutKey == 0 || CurrentLayoutKeyValue() == bm.LayoutKey);
-    }
-
-    private void LoadPhotoBookmark(PhotoBookmark bm)
-    {
-        if (!relay.IsSessionActive)
-        {
-            if (!config.FavoriteAutoStartSolo)
-            {
-                chat.Print("[HMSync] 请先开启单人会话或创建房间后再加载收藏场景。");
-                return;
-            }
-            DoStartSolo();
-            if (!relay.IsSessionActive) return;   // DoStartSolo 已在聊天框说明原因
-        }
-        if (!relay.HasMapAuthority)
-        {
-            chat.Print("[HMSync] 只有房主或单人模式下才能加载收藏场景。");
-            return;
-        }
-
-        if (IsBookmarkSceneCurrent(bm))
-        {
-            pendingBookmark = null;
-            ApplyBookmarkSceneState(bm);   // 同一场景：直接切机位/天气/时间/机关，不重新加载
-            return;
-        }
-
-        pendingBookmark = bm;
-        pendingBookmarkStartGen = zoneLoad.LoadGeneration;
-        pendingBookmarkSettleFrames = 90;
-        pendingBookmarkTimeout = 600;
-        pendingBookmarkHardCap = 3600;
-
         if (!string.IsNullOrEmpty(bm.StageBg))
         {
             var stage = FindStageByKey(bm.StageBg);
             if (stage == null)
             {
-                pendingBookmark = null;
                 chat.Print("[HMSync] 找不到收藏里的过场舞台，可能已不在当前版本的场景列表中。");
-                return;
+                return false;
             }
-            if (!CheckEarlyAccessLoad(stage)) { pendingBookmark = null; return; }
-            uint donor = clientState.TerritoryType != 0 ? clientState.TerritoryType : 1u;   // 与 OnLoadCutscene 相同：当前地图作为 donor
-            if (stage.EarlyAccess && !relay.HasMapAuthority) { pendingBookmark = null; chat.Print("[HMSync] Only the host can load zones."); return; }
-            pendingAutoCarpetForEx6 = stage.EarlyAccess;
-            pendingEx6Load = stage.EarlyAccess;
-            dressing.Arm(stage.DressingRow);
-            cutscene.LoadStage(stage, donor, DoLoad);
-            dressing.Disarm();
+            if (!CheckEarlyAccessLoad(stage)) return false;
+            return StartStageLoad(stage);
         }
-        else if (bm.LayoutKey != 0) LoadWithLayoutKey(bm.TerritoryId, bm.LayoutKey);
+        if (bm.LayoutKey != 0) LoadWithLayoutKey(bm.TerritoryId, bm.LayoutKey);
         else DoLoad(bm.TerritoryId);
+        return true;
     }
 
-    private void TickPendingBookmark()
+    // 加载过场舞台（界面点过场和载入收藏共用）。调用方已确认在会话中、8.0 资源就绪。当前地图作为 donor。
+    private bool StartStageLoad(CutsceneStageService.Stage stage)
     {
-        var bm = pendingBookmark;
-        if (bm == null) return;
-        if (!relay.IsSessionActive || --pendingBookmarkHardCap <= 0) { pendingBookmark = null; return; }
-
-        // 换布局版本时会先经过旅馆（177）再冷加载目标，中转期间不算到达。
-        bool zoneLoadedNow = zoneLoad.IsZoneLoaded && !zoneLoad.IsTransitioning
-                             && zoneLoad.LoadGeneration != pendingBookmarkStartGen
-                             && keyedDelay < 0
-                             && (zoneLoad.CurrentLoadedZone != LayoutHopZone || bm.TerritoryId == LayoutHopZone);
-        if (!zoneLoadedNow)
-        {
-            if (--pendingBookmarkTimeout <= 0)
-            {
-                pendingBookmark = null;
-                chat.Print("[HMSync] 收藏场景「" + bm.Name + "」加载超时，未还原机位与天气。");
-            }
-            return;
-        }
-        // 目标一致性校验：如果载入途中玩家手动切去了别的地图/过场，放弃旧的待还原收藏，避免误套机位和机关。
-        bool matchesTarget = !string.IsNullOrEmpty(bm.StageBg)
-            ? CurrentStageKey() == bm.StageBg
-            : zoneLoad.ActiveStageBg == null && zoneLoad.CurrentLoadedZone == bm.TerritoryId;
-        if (!matchesTarget)
-        {
-            pendingBookmark = null;
-            return;
-        }
-        if (pendingBookmarkSettleFrames > 0) { pendingBookmarkSettleFrames--; return; }
-        // 加载后的 Reassert 会重写天气、BGM 和 NPC 隐藏；开场机关状态会重写机关。等它们先落地。
-        if (mapReassertCountdown > 0 || (meOpeningPending && mapEffects.DirectorReady)) return;
-
-        pendingBookmark = null;
-        ApplyBookmarkSceneState(bm);
-    }
-
-    private void ApplyBookmarkSceneState(PhotoBookmark bm)
-    {
-        if (!config.FavoriteAutoApplySceneState)
-        {
-            chat.Print("[HMSync] 已加载收藏场景「" + bm.Name + "」（未开启自动还原机位、天气等）。");
-            return;
-        }
-        if (!relay.HasMapAuthority || !zoneLoad.IsZoneLoaded) return;
-        uint zone = zoneLoad.CurrentLoadedZone;
-
-        // 1. 机位（第 4 位是朝向，传送保持期间一并保持）。
-        if (bm.ApplyPosition && bm.Position is { Length: >= 3 } p)
-            DoTeleport(new System.Numerics.Vector3(p[0], p[1], p[2]), p.Length >= 4 ? p[3] : null);
-
-        // 2. 天气：按收藏时的写入方式路由。原生写入但天气不在当前天气库时改走自动路由，避免写出黑天。
-        byte? pushWeather = null;
-        uint? pushDonor = null;
-        if (bm.ApplyWeather)
-        {
-            var mode = bm.WeatherNative ? WeatherApplyMode.Native
-                     : bm.WeatherDonor != 0 ? WeatherApplyMode.Graft : WeatherApplyMode.Auto;
-            if (mode == WeatherApplyMode.Native && bm.WeatherId != 0 && !mapSettings.IsWeatherInLoadedBank(bm.WeatherId))
-                mode = WeatherApplyMode.Auto;
-            ApplyRoutedWeather(new MapWeatherCommand(bm.WeatherId, bm.WeatherDonor, mode));
-            config.MapWeatherId = bm.WeatherId;
-            config.MapWeatherDonor = bm.WeatherDonor;
-            config.MapWeatherForced = true;
-            mapSettings.WeatherForced = true;
-            pushWeather = bm.WeatherId;
-            pushDonor = bm.WeatherDonor;
-        }
-
-        // 3. 时间：冻结到收藏时刻，或取消冻结。
-        if (bm.ApplyTime)
-            ApplyHostTimeLocal((ushort)Math.Min((int)bm.EorzeaHour, 23), (byte)Math.Min((int)bm.EorzeaMinute, 59), bm.TimeFrozen);
-
-        // 4. 音乐与氛围。
-        if (bm.ApplyAtmosphere)
-        {
-            if (bm.BgmId != 0)
-            {
-                config.MapBgmId = bm.BgmId;
-                mapSettings.PlayBgm(bm.BgmId);
-            }
-            if (lightsOut.StageLightsSuppressed != bm.StageLightsOut) lightsOut.ToggleStageLights();
-            if (lightsOut.VfxSuppressed != bm.HideVfx) lightsOut.ToggleVfx();
-            config.MapRemoveNpcs = bm.RemoveNpcs;
-            config.MapHideQuestSigns = bm.HideQuestSigns;
-            config.SaveNpcHideCache(zone);
-        }
-
-        // 5. 机关与图层。
-        int effectsApplied = 0;
-        bool effectsSkipped = false;
-        if (bm.ApplyMapEffects)
-        {
-            ui.ApplySceneLayers(zone, bm.HiddenLayers);
-            SetMapEffectObjectsHidden(zone, true);
-            foreach (var slot in bm.ShownSlotObjects) ShowMapEffectObject(zone, slot);
-            if (bm.Festivals.Count > 0)
-                mapEffects.SetFestivals(bm.Festivals.ConvertAll(f => (f.Id, f.Phase)));
-            if (mapEffects.DirectorReady)
-            {
-                foreach (var e in bm.Effects)
-                    if (mapEffects.Apply(e.Slot, e.State)) effectsApplied++;
-            }
-            effectsSkipped = bm.Effects.Count > 0 && effectsApplied == 0;
-        }
-
-        // 一次性广播：显式天气按原值透传（刚写入的天气引擎还没显示出来，读回会落后一拍）。
-        if (bm.ApplyWeather || bm.ApplyTime || bm.ApplyAtmosphere)
-        {
-            PushMapState(pushWeather, pushDonor, bm.ApplyWeather ? true : null);
-            if (bm.ApplyWeather) ArmMapNudge(pushWeather, pushDonor);
-        }
-        config.Save();
-
-        chat.Print("[HMSync] 已载入收藏场景「" + bm.Name + "」。" +
-                   (effectsSkipped ? (config.EnableMapEffects ? "（副本控制器未就绪，机关未切换）" : "（未开启“启用副本机关”，机关未切换）") : ""));
-    }
-
-    private bool meOpeningPending;
-    private int meOpeningDelay;
-
-    private void SetMapEffectObjectsHidden(uint zone, bool hide)
-    {
-        var ids = mapEffects.GetSlotInstanceIds(zone);
-        if (ids.Count == 0) return;
-        zoneLoad.ApplyIdSet(ids, hide, "MEOBJ");
-        if (hide) meHidden.UnionWith(ids); else meHidden.ExceptWith(ids);
-    }
-
-    private void ShowMapEffectObject(uint zone, ushort slot)
-    {
-        foreach (var s in mapEffects.GetZoneSlots(zone))
-        {
-            if (s.Slot != slot || s.LayoutId == 0) continue;
-            if (!meHidden.Remove(s.LayoutId)) return;
-            zoneLoad.ApplyIdSet(new HashSet<uint> { s.LayoutId }, false, "MEOBJ");
-            return;
-        }
-    }
-
-    // CN port: Hyperborea-style phase presets. Snapshot = every resolved slot's live state + live weather + festivals.
-    private void SavePhasePreset(uint territory, string name, List<uint> hiddenLayers)
-    {
-        var preset = new MapPhasePreset
-        {
-            Name = string.IsNullOrWhiteSpace(name) ? "阶段 " + DateTime.Now.ToString("HH:mm:ss") : name.Trim(),
-            Weather = mapSettings.GetDisplayWeather(),   // 外来预设/嫁接生效时存用户选的天气，而不是引擎里的本图默认字节
-            HiddenLayers = new List<uint>(hiddenLayers),
-        };
-        foreach (var s in mapEffects.GetZoneSlots(territory))
-        {
-            var st = mapEffects.GetCurrentState(s.Slot);
-            if (st.HasValue) preset.Effects.Add(new MapPhaseEffect { Slot = s.Slot, State = st.Value });
-        }
-        foreach (var (id, phase) in mapEffects.GetActiveFestivals())
-            preset.Festivals.Add(new MapPhaseFestival { Id = id, Phase = phase });
-        foreach (var s in mapEffects.GetZoneSlots(territory))
-            if (s.LayoutId != 0 && !meHidden.Contains(s.LayoutId)) preset.ShownSlotObjects.Add(s.Slot);
-        if (!config.MapPhasePresets.TryGetValue(territory, out var list))
-            config.MapPhasePresets[territory] = list = new List<MapPhasePreset>();
-        list.Add(preset);
-        config.Save();
-        chat.Print("[HMSync] 已保存阶段预设“" + preset.Name + "”：" + preset.Effects.Count + " 个机关，天气 " + preset.Weather +
-                   "，" + preset.Festivals.Count + " 个节日，隐藏 " + preset.HiddenLayers.Count + " 个图层。");
-    }
-
-    private void ApplyPhasePreset(MapPhasePreset preset)
-    {
-        // Slot objects: built-in presets hide them all; saved presets restore which ones were visible.
-        uint zone = zoneLoad.CurrentLoadedZone;
-        if (zone != 0)
-        {
-            if (preset.IsBuiltin) SetMapEffectObjectsHidden(zone, false);   // states drive visibility; never hide geometry
-            else
-            {
-                SetMapEffectObjectsHidden(zone, true);
-                if (!preset.HideAllMapEffectObjects)
-                    foreach (var slot in preset.ShownSlotObjects) ShowMapEffectObject(zone, slot);
-            }
-        }
-        int applied = 0;
-        if (mapEffects.DirectorReady)
-            foreach (var e in preset.Effects)
-                // Always re-apply, even when the stored state already matches: the stored value can be right while
-                // the SGB never played that timeline (written before the instance streamed in).
-                if (mapEffects.Apply(e.Slot, e.State)) applied++;
-        // 天气：原生 / 无天气 / 本图默认一律原生写入（SetWeatherNativeOnly 先停掉 cram/graft），不让外来昼夜表劫持；
-        // 普通天气在本图天气库内也原生写入，否则走预设/嫁接。有天气变更时取消待执行的 Reassert 并记为显式指定。
-        byte? presetWeather = null;
-        bool presetNative = false;
-        if (preset.WeatherNative && preset.Weather != 0) { presetWeather = preset.Weather; presetNative = true; }
-        else if (preset.WeatherNone) { presetWeather = 0; presetNative = true; }
-        else if (preset.WeatherZoneDefault && zone != 0)
-        {
-            var w = mapSettings.GetDefaultWeather(zone);
-            if (w != 0) { presetWeather = w; presetNative = true; }
-        }
-        else if (preset.Weather != 0)
-        {
-            presetWeather = preset.Weather;
-            presetNative = mapSettings.IsWeatherInLoadedBank(preset.Weather);
-        }
-        if (presetWeather is byte pw)
-        {
-            if (presetNative) mapSettings.SetWeatherNativeOnly(pw);
-            else mapSettings.SetWeatherOrGraft(pw);
-            config.MapWeatherId = pw;
-            config.MapWeatherDonor = 0;
-            config.MapWeatherForced = true;
-            mapSettings.WeatherForced = true;
-            if (MapApplyLive)
-            {
-                PushMapState(pw, 0, weatherForcedOverride: true);
-                ArmMapNudge(pw, 0);
-            }
-        }
-        if (preset.Festivals.Count > 0)
-            mapEffects.SetFestivals(preset.Festivals.ConvertAll(f => (f.Id, f.Phase)));
-        chat.Print("[HMSync] 已应用阶段预设“" + preset.Name + "”" +
-                   (preset.Effects.Count > 0 && applied == 0
-                       ? (config.EnableMapEffects ? "（副本控制器未就绪，机关未切换）" : "（未开启“启用副本机关”，机关未切换）")
-                       : "") + "。");
+        // 房客无权换图：LoadStage 会先写 ActiveStageBg 再被 DoLoad 拒绝，残留的 ex6 标记会让老地图读到 8.0 公共资源。
+        if (stage.EarlyAccess && !relay.HasMapAuthority) { chat.Print("[HMSync] 只有房主可以加载地图。"); return false; }
+        uint donor = clientState.TerritoryType != 0 ? clientState.TerritoryType : 1u;
+        pendingAutoCarpetForEx6 = stage.EarlyAccess;
+        pendingEx6Load = stage.EarlyAccess;
+        dressing.Arm(stage.DressingRow);   // b260: rides the zone change LoadStage triggers (0 = plain stage)
+        cutscene.LoadStage(stage, donor, DoLoad);   // DoLoad brings up the filter
+        dressing.Disarm();                 // consumed by ZoneWillChange if the load ran; dropped if it aborted
+        return true;
     }
 
     // Lets the GUI buttons run any /hms subcommand. Routes through the same dispatch as the
@@ -1903,101 +1255,19 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         var arg = parts.Length > 1 ? parts[1].Trim() : null;
 
         // ── Default-deny session gate ──
-        // Inverts the old per-handler whitelist (which failed OPEN - most commands fired with no
-        // session check). Only these commands are allowed when NOT in a session: the ones that
-        // START/ENTER a session, and pure-UI commands that touch no game state. EVERYTHING ELSE
-        // returns "not in session". This is fail-closed: a new command is gated by default unless
-        // explicitly added here.
-        if (!relay.IsSessionActive)
+        // 不在会话中时只放行 OutOfSessionCommands 名单里的命令（名单见 HMSyncPlugin.DebugCommands.cs），新命令默认拦截。
+        if (!relay.IsSessionActive && !OutOfSessionCommands.Contains(sub))
         {
-            switch (sub)
-            {
-                case "start":
-                case "startsolo":
-                case "starts":
-                case "join":
-                case "maps":
-                case "load":       // v0.7.363: allowed out of session - it routes through DoQuickLoad, which starts a
-                                   // solo session first (exactly what clicking a zone/recent chip has always done).
-                                   // The command was the odd one out; the UI never required /hms start first.
-                case "status":
-                case "visor":      // S320: harmless cosmetic toggles (Glamourer-equivalent) - no session needed
-                case "displayhead":
-                case "displayarms":
-                case "emote":      // S322: client-side self-emote (also useful solo for previewing/testing IDs)
-                case "minion":     // S322: client-side self-minion (unlocked summonable solo; locked gated in DoMinion)
-                case "accessory":  // S322k: client-side self-ornament (fashion accessory; locked gated in DoAccessory)
-                case "senddiag":   // v0.7.418: outbound observer - must run OUT of session (that is the window under test)
-                case "pktcap":     // S327: packet inspector capture - a diagnostic; useful out of session (passes packets through when not filtering)
-                case "rosterdump": // b31 (D-16 measurement): read-only spawn/despawn struct dump - MUST run out of session (idle in a populated area, no filter)
-                case "firecut":    // P1 cutscene probe - arms capture; must run in an inn (out of session)
-                case "cutprobe":   // b267: read-only live scene dump (path/pos/rot/scale) - run DURING a cutscene replay (out of session)
-                case "cutstop":    // P1 safety escape - must work anywhere
-                case "stagelights":// Q-0010: local dungeon light suppression (broadcasts only if connected; useful solo too)
-                case "vfxoff":     // Q-0010: local dungeon UNIVERSAL VFX suppression (broadcasts only if connected; useful solo too)
-                case "vfxlist":    // Q-0010: read-only VFX dry-run — full list to log, flame-token tagged (diagnostic; harmless solo)
-                case "mapweather": // b221: local cinematic sky on the REAL zone — purely-local EnvManager write, self-gated to Debug mode in DoMapWeather (no session/host needed)
-                case "maptime":    // b221: local cinematic time freeze — purely-local Brio hook, self-gated to Debug mode in DoMapTime
-                case "mapbgm":     // b221: local cinematic BGM — purely-local scene-0 write, self-gated to Debug mode in DoMapBgm
-                    break; // allowed outside a session
-                default:
-                    chat.Print("[HMSync] Not in a session. Use /hms start or /hms join <code> first.");
-                    return;
-            }
+            chat.Print("[HMSync] 当前不在会话中。请先用 /hms start 开房或 /hms join <密码> 加入。");
+            return;
         }
 
         // ── Debug-command gate (S328ad) ──
-        // Developer/troubleshooting commands are hidden behind ShowDebugCommands so the user surface stays clean.
-        // With debug off they report the requirement instead of running. This is the single place the whole debug
-        // class is gated (no per-handler checks) - add a new debug command by listing it here.
-        switch (sub)
+        // 开发和排错命令要先在设置中开启调试模式，没开时提示而不执行。名单见 HMSyncPlugin.DebugCommands.cs。
+        if (DebugGatedCommands.Contains(sub) && !config.ShowDebugCommands)
         {
-
-            case "firecut":
-                if (arg != null && uint.TryParse(arg, out var _cutId)) zoneLoad.FireCutscene(_cutId);
-                else chat.Print("[HMSync] usage: /hms firecut <cutsceneRowId>");
-                return;
-
-
-            case "cutstop":
-                zoneLoad.CutStop();
-                return;
-
-            case "cutprobe":
-                // b267: dump every drawn background model whose path contains <filter> with its LIVE transform, to read the
-                // engine's real scale/placement during a cutscene replay (e.g. /hms cutprobe w_cut_530_02a). Read-only.
-                {
-                    if (!config.ShowDebugCommands) { chat.Print("[HMSync] /hms cutprobe is a debug command. Enable debug mode in Config to use it."); return; }
-                    int n = HMSync.World.SceneProbe.Dump(log, arg ?? "");
-                    chat.Print("[HMSync] cutprobe: " + n + " match(es) logged - search [SCENEPROBE] in /xllog.");
-                }
-                return;
-
-            case "mapdiag":
-            case "mapreveal":
-            case "maprestore":
-            case "netdiag":
-            case "lanecensus":
-            case "wiredump":
-            case "lgbdump":
-            case "diag":
-            case "diagpeer":
-            case "locodiag":
-            case "gposediag":
-            case "dumpstructs":
-            case "housingdiag":
-            case "furndiag":
-            case "casttest":   // NB-18-RETEST: cold-entry layer-filter-key discriminator (Fable)
-            case "questprobe": // NB-19 Phase 1: quest-read diagnostic log toggle (Fable)
-            case "debug":
-            case "teardownhousing":
-            case "dressing":   // b260: cutscene-dressing status / clear / reapply / rot / tweak
-                if (!config.ShowDebugCommands)
-                {
-                    chat.Print("[HMSync] /hms " + sub + " is a debug command. Enable debug mode in Config to use it.");
-                    return;
-                }
-                break;
+            chat.Print("[HMSync] /hms " + sub + " 是调试命令，需要先在设置中开启调试模式。");
+            return;
         }
 
         switch (sub)
@@ -2010,43 +1280,14 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             case "stagelights": lightsOut.ToggleStageLights(); break;
             case "vfxoff": lightsOut.ToggleVfx(); break;
             case "vfxlist": lightsOut.DryRunVfx(); break;
-            case "memo": CaptureSpawn(0); break;   // record a spawn point for the current map (== the Set spawn button)
-            case "spawn": ReturnToSpawn(); break;  // teleport back to the current map's spawn (== 「回到出生点」)
-            case "dressing":
-                // b260 (Features/CutsceneDressing): no arg = status. 'clear' tears it down; 'reapply' re-places it on the
-                // current map; 'rot <0-2>' (b262) switches the prop Euler convention and re-places (see RotMode).
-                var dArgs = (arg ?? "").Trim().ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                switch (dArgs.Length > 0 ? dArgs[0] : "")
-                {
-                    case "clear": dressing.Clear(); break;
-                    case "reapply": dressing.Reapply(); break;
-                    case "ingest":   // b272: re-derive the catalog from the installed game now, ignoring the cache
-                        dressingIngest.Start(GetGameVersion(), OnDressingIngested, force: true);
-                        chat.Print("[HMSync] Dressing ingest started (see the log for the result).");
-                        break;
-                    case "rot":
-                        if (dArgs.Length > 1 && int.TryParse(dArgs[1], out var rm) && rm >= 0 && rm < CutsceneDressingService.RotModeCount)
-                        { dressing.RotMode = rm; dressing.Reapply(); }
-                        else chat.Print("[HMSync] usage: /hms dressing rot <0|1|2>  (0 ClientStructs, 1 negated yaw, 2 vnavmesh)");
-                        break;
-                    case "tweak":
-                        // b266 (diagnostic): live per-prop experiment. 'tweak <path-substring> scale <x>' multiplies the size,
-                        // 'tweak <path-substring> dy <y>' raises it; 'tweak clear' drops all. Re-places the dressing.
-                        if (dArgs.Length == 2 && dArgs[1] == "clear") { dressing.ClearTweaks(); dressing.Reapply(); }
-                        else if (dArgs.Length == 4 && (dArgs[2] == "scale" || dArgs[2] == "dy")
-                                 && float.TryParse(dArgs[3], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var tv))
-                        { dressing.SetTweak(dArgs[1], dArgs[2] == "scale" ? tv : 1f, dArgs[2] == "dy" ? tv : 0f); dressing.Reapply(); }
-                        else chat.Print("[HMSync] usage: /hms dressing tweak <path-substring> scale <x> | dy <y> | clear");
-                        break;
-                }
-                chat.Print("[HMSync] Dressing: " + dressing.Status());
-                break;
+            case "memo": movement.CaptureSpawn(0); break;   // record a spawn point for the current map (== the Set spawn button)
+            case "spawn": movement.ReturnToSpawn(); break;  // teleport back to the current map's spawn (== 「回到出生点」)
             case "join":
-                if (arg == null) { chat.Print("[HMSync] Usage: /hms join <code>"); return; }
+                if (arg == null) { chat.Print("[HMSync] 用法：/hms join <密码>"); return; }
                 DoJoin(arg); break;
             case "load":
             {
-                if (arg == null) { chat.Print("[HMSync] Usage: /hms load <territory ID | zone name | cutscene name/tag>"); return; }
+                if (arg == null) { chat.Print("[HMSync] 用法：/hms load <地图 ID | 地图名 | 过场名或标签>"); return; }
                 // v0.7.363: use DoQuickLoad (solo-if-idle → load), the same path the zone chips and recent-map chips
                 // take. The command used to call DoLoad directly, which refuses when idle ("Not in a session") - an
                 // inconsistency, not a safeguard: clicking a chip from idle has always started solo automatically.
@@ -2056,7 +1297,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
                 if (eaIdx >= 0)
                 {
                     var ea = cutscene.Stages[eaIdx];
-                    chat.Print("[HMSync] Loading " + SceneNames.Stage(ea) + " (" + ea.Code + ").");
+                    chat.Print("[HMSync] 正在加载 " + SceneNames.Stage(ea) + "（" + ea.Code + "）。");
                     ui.OnLoadCutscene?.Invoke(eaIdx);
                     break;
                 }
@@ -2070,343 +1311,45 @@ public sealed class HMSyncPlugin : IDalamudPlugin
                 bool exactTag = csIdx >= 0 && string.Equals(csTag, arg.Trim(), StringComparison.OrdinalIgnoreCase);
                 if (exactTag)
                 {
-                    chat.Print("[HMSync] Loading " + csName + " (" + csTag + ").");
+                    chat.Print("[HMSync] 正在加载 " + csName + "（" + csTag + "）。");
                     ui.OnLoadCutscene?.Invoke(csIdx);   // same path as the UI chip: solo-if-idle, donor = current zone
                     break;
                 }
                 if (ui.ResolveZoneByName(arg, out var namedId, out var resolvedName, out var others))
                 {
-                    chat.Print("[HMSync] Loading " + resolvedName + " (" + namedId + ")" +
-                        (others > 0 ? "  [" + others + " other match" + (others == 1 ? "" : "es") + "]" : "") + ".");
+                    chat.Print("[HMSync] 正在加载 " + resolvedName + "（" + namedId + "）" +
+                        (others > 0 ? "（另有 " + others + " 个匹配）" : "") + "。");
                     DoQuickLoad(namedId);
                     break;
                 }
                 if (csIdx >= 0)
                 {
-                    chat.Print("[HMSync] Loading " + csName + " (" + csTag + ")" +
-                        (csOthers > 0 ? "  [" + csOthers + " other match" + (csOthers == 1 ? "" : "es") + "]" : "") + ".");
+                    chat.Print("[HMSync] 正在加载 " + csName + "（" + csTag + "）" +
+                        (csOthers > 0 ? "（另有 " + csOthers + " 个匹配）" : "") + "。");
                     ui.OnLoadCutscene?.Invoke(csIdx);
                     break;
                 }
-                chat.Print("[HMSync] No zone or cutscene found matching \"" + arg + "\".");
+                chat.Print("[HMSync] 没有找到与“" + arg + "”匹配的地图或过场。");
                 break;
             }
             case "reload": DoReload(); break;
             case "leave": DoLeave(); break;
             case "stop": DoStop(); break;
-            case "fly":
-                if (!noclip.FlightActive && !MovementResearchAllowed()) { chat.Print("[HMSync] Flight is only available on a loaded map or cutscene."); break; }
-                DoToggleFly(); break;
-            case "facecamdump":
-                DoFaceCamDump(); break;
-            case "noclip":
-                if (!noclip.NoclipActive && !MovementResearchAllowed()) { chat.Print("[HMSync] Noclip is only available on a loaded map or cutscene."); break; }
-                DoToggleNoclip(); break;
-            case "carpet":
-                if (!carpet.On && !MovementResearchAllowed()) { chat.Print("[HMSync] Carpet is only available on a loaded map or cutscene."); break; }
-                carpet.Toggle(); break;   // S315: ground-carpet - walk on unwired surfaces
-            case "emote": DoEmote(arg); break;        // S322: play + sync an emote (locked ones gated to in-session)
-            case "minion": DoMinion(arg); break;      // S322: summon + sync a minion (locked ones gated to in-session)
-            case "accessory": DoAccessory(arg); break; // S322k: equip + sync a fashion accessory (ornament)
-            case "mapweather": DoMapWeather(arg); break; // S326: host set forced weather (broadcast + apply)
-            case "maptime": DoMapTime(arg); break;       // S326: host hold/set Eorzea time ("H:M" or "off")
-            case "mapbgm": DoMapBgm(arg); break;         // S326: host set BGM (0 = none)
-            case "npc": DoMapNpc(arg); break;             // S326/S328aa: host despawn all event NPCs ("on"/"off")
-            case "qbubble": DoMapQuestSigns(arg); break;  // S328aa: host hide over-head quest bubbles ("on"/"off")
+            case "fly": movement.ToggleFly(); break;
+            case "noclip": movement.ToggleNoclip(); break;
+            case "carpet": movement.ToggleCarpet(); break;   // S315: ground-carpet - walk on unwired surfaces
+            case "emote": cosmetics.PlayEmote(arg); break;        // S322: play + sync an emote (locked ones gated to in-session)
+            case "minion": cosmetics.SummonMinion(arg); break;      // S322: summon + sync a minion (locked ones gated to in-session)
+            case "accessory": cosmetics.EquipAccessory(arg); break; // S322k: equip + sync a fashion accessory (ornament)
+            case "mapweather": mapControl.SetWeather(arg); break; // S326: host set forced weather (broadcast + apply)
+            case "maptime": mapControl.SetTime(arg); break;       // S326: host hold/set Eorzea time ("H:M" or "off")
+            case "mapbgm": mapControl.SetBgm(arg); break;         // S326: host set BGM (0 = none)
+            case "npc": mapControl.SetRemoveNpcs(arg); break;             // S326/S328aa: host despawn all event NPCs ("on"/"off")
+            case "qbubble": mapControl.SetHideQuestSigns(arg); break;  // S328aa: host hide over-head quest bubbles ("on"/"off")
             case "roompassword": DoRoomPassword(arg); break; // S326f: room password (enforcement needs relay)
             case "roomlock": DoRoomLock(arg); break;         // S326f: lock room to new joiners (needs relay)
             case "transferhost": if (arg != null) DoTransferHost(arg); break; // S326h: hand host to a peer (needs relay)
-            case "here": DoPrintHere(); break;
-            case "casttest": DoCastTest(arg); break;   // NB-18-RETEST: cold-entry layer-filter-key discriminator (Fable)
-            case "questprobe": DoQuestProbe(); break;   // NB-19 Phase 1: toggle the quest-read diagnostic log (spoof itself is automatic per-zone)
-            case "debug":
-                // S262: toggle development/research mode at runtime (no recompile). ON = LoadZone sets
-                // up the InstanceContentDirector (re-arms MapEffect/director-update machinery for
-                // explorer-mode investigation; the Duty-Info HUD will show). OFF = clean shipping load.
-                // Applies on the NEXT /hms load. Resets to OFF on plugin reload.
-                {
-                    zoneLoad.ResearchMode = !zoneLoad.ResearchMode;
-                    LocalStateDetector.Verbose = zoneLoad.ResearchMode; // S304: gate pose/cpose/mode traces too
-                    chat.Print("[HMSync] Research mode " + (zoneLoad.ResearchMode ? "ON" : "OFF") +
-                        " - director setup " + (zoneLoad.ResearchMode ? "ENABLED (Duty-Info HUD will show on next load)" : "disabled (clean load)") +
-                        ". Applies on the next /hms load.");
-                }
-                break;
-            case "lgbdump":
-                if (arg != null && uint.TryParse(arg.Trim(), out var lgbTid))
-                { zoneLoad.DumpLgb(lgbTid); chat.Print("[HMSync] LGB dump for " + lgbTid + " logged - check [LGBDUMP]."); }
-                else chat.Print("[HMSync] Usage: /hms lgbdump <territoryId>");
-                break;
-            case "stagestate":
-                // NB-35: toggle a coplanar-state cutscene venue between its states (the auto de-flicker picks a default; this
-                // flips A/B so you can pick the right one in-game). e3e4 Doma finale = intact/destroyed; u5e2 "The Edge of
-                // Creation" = event/battle floor. No arg (or "next") cycles; a name jumps to that state. Only works while a
-                // 2+ state venue is loaded; the pick rides the same per-frame hold and /hms stop restores everything.
-                zoneLoad.SelectStageState(arg);
-                chat.Print("[HMSync] stagestate " + (string.IsNullOrWhiteSpace(arg) ? "(cycle)" : arg.Trim())
-                    + " - check [STAGEHIDE] in /xllog.");
-                break;
-            case "battlehide":
-                // b178: real-zone battle-rubble hide. Solution Nine (1186) / Tuliyollal (1185) auto-arm on load; this is the
-                // manual A/B lever. No arg / "on" re-applies the loaded zone's destruction id-set (reveals the peaceful city);
-                // "off" restores.
-                zoneLoad.BattleHideCmd(arg);
-                chat.Print("[HMSync] battlehide " + (string.IsNullOrWhiteSpace(arg) ? "(on)" : arg.Trim())
-                    + " - check [BATTLEHIDE] in /xllog.");
-                break;
-            case "dropcolliders":
-                // b181: universal free-traversal via section-collider drop (Fable brief). No arg / "on" drops every
-                // InstanceType.CollisionBox (boss-arena fences, section gates, phase walls, NPC pens) in the layout and
-                // keeps re-arming on zone load; "off" restores exactly what was dropped. Meshes remain (ghost-through).
-                zoneLoad.DropCollidersCmd(arg);
-                config.AutoDropColliders = zoneLoad.AutoDropColliders;   // b185: persist the on/off choice across restarts
-                config.Save();
-                chat.Print("[HMSync] dropcolliders " + (string.IsNullOrWhiteSpace(arg) ? "(on)" : arg.Trim())
-                    + " - check [DROPCOLLIDERS] in /xllog.");
-                break;
-            case "wallprobe":
-            {
-                // CN port: 贴着空气墙时运行，列出射线命中的碰撞体（类型、材质、图层、位置、pcb 路径），用于找出飞行撞到的墙。只读。
-                var lp = objectTable.LocalPlayer;
-                if (lp == null) { chat.Print("[HMSync] No local player."); break; }
-                float dist = float.TryParse(arg, out var wd) && wd > 0 ? wd : 15f;
-                var probe = zoneLoad.ProbeWall(lp.Position, lp.Rotation, dist);
-                log.Information("[HMSync] [WALLPROBE] zone=" + clientState.TerritoryType + " loaded=" + zoneLoad.CurrentLoadedZone
-                    + " pos=" + lp.Position.ToString("F1") + " rot=" + lp.Rotation.ToString("F2"));
-                foreach (var l in probe) log.Information("[HMSync] [WALLPROBE] " + l);
-                chat.Print("[HMSync] wallprobe: " + probe.Count + " 条命中，详情见 /xllog [WALLPROBE]。");
-                break;
-            }
-            case "setweather":
-                // UNIFIED weather lever (/hms setweather <id>): the SINGLE user-facing verb. The user doesn't care
-                // whether the id is native to this zone or a foreign cram — SetWeatherUnified routes it: in-bank ids
-                // (and 0) apply natively (clearing any active restamp first); foreign ids with a baked preset render
-                // via the crash-free restamp path; foreign ids with no preset are refused with a bake redirect.
-                // b134: BROADCAST when hosting. The local apply is unconditional (host or solo), but if this client
-                // holds map authority we ALSO fold the pick into map-state and PushMapState it verbatim, so peers see
-                // the crammed sky/doodads via their line-341 SetWeatherUnified receipt path — which is NOT gated by the
-                // peer's own debug mode (only by their DoodadsAllowedFor: 207/208 land sky-only, crash-free). This makes
-                // setweather a first-class synced lever like the picker, instead of a host-only local preview.
-                if (byte.TryParse(arg, out var swid))
-                {
-                    var swResult = mapSettings.SetWeatherUnified(swid);
-                    if (relay.HasMapAuthority)
-                    {
-                        config.MapWeatherId = swid; config.MapWeatherDonor = 0;   // b183: manual setweather is a static pick — no day-night graft donor
-                        config.MapWeatherForced = true;   // NB-44: explicit pick — force it on peers (reset on next zone load)
-                        PushMapState(swid, 0, weatherForcedOverride: true);   // verbatim id, donor 0 → peers apply via SetWeatherOrGraft(id,0)=static (full-effects, un-gated)
-                        chat.Print(swResult + " Displayed now: " + mapSettings.GetActiveWeather() + ". Broadcast to peers.");
-                    }
-                    else chat.Print(swResult + " Displayed now: " + mapSettings.GetActiveWeather() + ".");
-                }
-                else chat.Print("[HMSync] usage: /hms setweather <id>  (integer weather id 0-255).");
-                break;
             case "status": DoStatus(); break;
-            case "senddiag":
-                // v0.7.418: OUTBOUND packet observer. Logs every opcode the client emits, with
-                // PASS/SUPPRESS, and installs the send hook in pass-through so it works with NO session
-                // running - which is the window the exit-freeze needs (does the client resume sending
-                // movement after teardown, or stay silent?).
-                // Safe to leave on: OnSendPacket returns Original unconditionally while !IsActive.
-                {
-                    packetFilter.SendDiag = !packetFilter.SendDiag;
-                    if (packetFilter.SendDiag) packetFilter.EnableCaptureOnly();
-                    else if (!packetFilter.CaptureInbound) packetFilter.DisableCaptureOnly();
-                    chat.Print("[HMSync] Outbound packet diagnostic " + (packetFilter.SendDiag ? "ON" : "OFF") +
-                        " - watch [SEND-DIAG] in /xllog. Nothing is filtered while out of session.");
-                }
-                break;
-            case "rosterdump":
-                // b31 (D-16 opcode-agnostic redesign, measurement step): READ-ONLY full-payload dump of
-                // PlayerSpawn/DespawnCharacter so we can measure the 7.55 struct (ContentId/name/customize/length for
-                // spawn; leaver-id offset for despawn) before writing the structural validators. Seeds the spawn/despawn
-                // opcodes from the live map so the packets are recognised, then installs capture-only (no session
-                // needed - idle in a populated area and watch players walk in/out). Nothing is filtered while off-session.
-                {
-                    packetFilter.RosterDump = !packetFilter.RosterDump;
-                    if (packetFilter.RosterDump)
-                    {
-                        packetFilter.ConfigureRosterOpcodes(
-                            opcodeMap.InboundOpcodesForNames("PlayerSpawn"),
-                            opcodeMap.InboundOpcodesForNames("DespawnCharacter"));
-                        packetFilter.EnableCaptureOnly();
-                        chat.Print("[HMSync] Roster struct dump ON - seeded spawn=[" +
-                            string.Join(",", packetFilter.SpawnOpcodes) + "] despawn=[" +
-                            string.Join(",", packetFilter.DespawnOpcodes) + "]. Idle in a populated area; watch " +
-                            "[ROSTER-DUMP] in /xllog as players spawn/despawn. Nothing is filtered out of session.");
-                    }
-                    else
-                    {
-                        if (!packetFilter.SendDiag && !packetFilter.CaptureInbound) packetFilter.DisableCaptureOnly();
-                        chat.Print("[HMSync] Roster struct dump OFF.");
-                    }
-                }
-                break;
-            case "pktcap": DoPktCap(arg); break;
-            case "mapdiag": DoMapDiag(); break;   // S328ab: map-reveal investigation (logs AgentMap + discovery state)
-            case "mapreveal": DoMapReveal(); break;   // v0.7.447: TEST - snapshot + reveal the current map's discovery table (research mode)
-            case "maprestore": DoMapRestore(); break; // v0.7.447: TEST - write the snapshot back (undo mapreveal)
-            case "netdiag": DoNetDiag(arg); break;   // S328ag: relay bandwidth diag (live rates + reset)
-            case "mounthud":
-                // v0.7.339 probe: force a mount-HUD attach attempt + dump the addon/node state, so we can see whether
-                // _StatusCustom2 is found, whether the node exists, and whether AddEvent takes - independent of the
-                // lifecycle listener timing. Run it WHILE MOUNTED.
-                mountHudDismount.DebugProbe();
-                break;
-            case "doordump":
-                // v0.7.342 probe: in o1e1, report the gate state + total BgPart count + every BgPart near the two door
-                // positions (path/pos/dist/loaded). Tells us whether the door pass runs and whether the doors exist as
-                // BgPart instances (cutscene layouts may populate InstancesByType differently than real zones).
-                zoneLoad.DumpDoorsO1E1();
-                break;
-            case "roaddump":
-                // v0.7.353b probe (/hms roaddump [term]): list every BgPart whose path contains term (default flo01) with
-                // real path/pos/collider-type - to fix the road-clone source match (which found nothing).
-                zoneLoad.DumpRoads1345(arg ?? "");
-                break;
-            case "weatherdiag":
-                // v0.7.473: dump the weather picker's inputs for the loaded zone. Read /xllog for [WXDIAG].
-                mapSettings.DumpWeatherDiag(zoneLoad.CurrentLoadedZone);
-                chat.Print("[HMSync] Weather diagnostic written to /xllog - look for [WXDIAG]. Also reports config.MapWeatherId=" + config.MapWeatherId + ".");
-                break;
-            case "linevfx":
-            {
-                // v0.7.466 (/hms linevfx [scan|gfx|one|off|destroy|on]): boss-barrier LINE suppression, type 59.
-                // DIAGNOSTIC-FIRST - run with no argument and read /xllog before mutating anything. The scan says
-                // which of the three mechanisms is usable; `one` exists so the first SetActive costs one call.
-                // NB: named lvSub, not sub - `sub` is the outer dispatcher's subcommand local (line ~772) and
-                // C# forbids shadowing it here (CS0136).
-                string lvSub = (arg ?? "scan").Trim().ToLowerInvariant();
-                switch (lvSub)
-                {
-                    case "scan":
-                        zoneLoad.DumpLineVfx();
-                        chat.Print("[HMSync] LineVFX scan written to /xllog - look for [LINEVFX]. Read the last line: it names the mechanism to use.");
-                        break;
-                    case "gfx":
-                        chat.Print("[HMSync] LineVFX: hid graphics leaf on " + zoneLoad.SuppressLineVfx("gfx", 0) + " instance(s).");
-                        break;
-                    case "one":
-                    case "near":
-                        // v0.7.468: targets the instance NEAREST the player, so a single-instance test is also a
-                        // visual one. On 893 the old first-in-map-order pick was 240 units away.
-                        chat.Print("[HMSync] LineVFX: DestroyPrimary on " + zoneLoad.SuppressLineVfx("destroy", 1, nearest: true)
-                            + " nearest instance.");
-                        break;
-                    case "auto":
-                        zoneLoad.SetLineVfxAuto(!zoneLoad.LineVfxAuto);
-                        chat.Print("[HMSync] LineVFX auto-cadence " + (zoneLoad.LineVfxAuto ? "ON" : "OFF")
-                            + (zoneLoad.LineVfxAuto ? " - lines are re-suppressed every frame as they re-stream." : " - lines will return on movement."));
-                        break;
-                    case "off":
-                        chat.Print("[HMSync] LineVFX: SetActive(false) on " + zoneLoad.SuppressLineVfx("setactive", 0) + " instance(s).");
-                        break;
-                    case "destroy":
-                        chat.Print("[HMSync] LineVFX: DestroyPrimary on " + zoneLoad.SuppressLineVfx("destroy", 0)
-                            + " instance(s) - NOT reversible without a re-stream.");
-                        break;
-                    case "on":
-                        // Disable the cadence BEFORE restoring - otherwise the very next frame re-destroys
-                        // everything we just restored and the command silently appears to do nothing.
-                        zoneLoad.SetLineVfxAuto(false);
-                        chat.Print("[HMSync] LineVFX: auto-cadence OFF; restored " + zoneLoad.RestoreLineVfx()
-                            + " instance(s) (a destroyed primary returns on re-stream, i.e. when you move).");
-                        break;
-                    default:
-                        chat.Print("[HMSync] /hms linevfx [scan|near|gfx|off|destroy|on|auto] - auto-cadence is ON by default.");
-                        break;
-                }
-                break;
-            }
-            case "vfxdump":
-                // v0.7.380 probe (/hms vfxdump [term]): list every VFX instance's real .avfx path in this zone,
-                // whether the current suppression patterns would match it, and whether its graphics leaf is
-                // reachable. Turns "suppress that effect" into an exact substring instead of a guess, and
-                // distinguishes layout VFX (hideable here) from actor/system VFX (not in the layout graph at all).
-                zoneLoad.DumpVfxPaths(arg ?? "");
-                chat.Print("[HMSync] VFX dump written to /xllog - look for [VFXDUMP]. MATCH = a current pattern hits it.");
-                break;
-            // v0.7.456: /hms gposemount (the gpose mount-flicker diagnostic probe) REMOVED - a spent v0.7.357
-            // investigation tool (its finding is recorded in GPoseMountDrawService). NB-26 (2026-08-03): the deep-clean
-            // is now done - the GPoseMountProbe class, the GPoseProbe field, and the five null-safe
-            // GPoseProbe?.NoteClear stubs in StateApplyService are all gone. Nothing left to strip.
-            // v0.7.456: /hms deckfloor (the manual place-and-see collision-patch authoring tool) REMOVED - it was
-            // a one-off used to dial in the o1e1 ship-cabin observation-deck floor, now baked into DeckFloorService
-            // (StagePatches) and auto-applied via EnsureStagePatches on stage load. The service + baked patch stay;
-            // only the runtime hand-placement command is gone (superseded, and carpet covers the general case).
-            case "wiredump":
-                // S331 (Stage 4): arm the binary-frame decoder - capture the next N frames (sent+received) and
-                // pretty-print kind + decoded msgpack payload as readable JSON. Buys back the eyeball-ability the JSON
-                // wire gave for free. Default 10 frames. Usage: /hms wiredump [n]
-                {
-                    int n = 10;
-                    if (!string.IsNullOrWhiteSpace(arg) && int.TryParse(arg.Trim(), out var parsed) && parsed > 0)
-                        n = Math.Min(parsed, 200);
-                    relay.ArmWireDump(n);
-                }
-                break;
-            case "lanecensus":
-                // S329a: print the sync-lane census to chat on demand - verifies the anti-orphan guard without
-                // hunting the startup log. Shows the field→lane breakdown, or the error if a field is orphaned.
-                {
-                    var err = HMSync.Sync.LaneCensus.Validate();
-                    if (err != null)
-                        chat.PrintError("[HMSync] LANE CENSUS INVALID:\n" + err);
-                    else
-                    {
-                        var lc = HMSync.Sync.LaneCensus.LaneCounts();
-                        int total = HMSync.Sync.LaneCensus.Map.Count;
-                        chat.Print("[HMSync] Lane census OK - " + total + " render fields mapped: "
-                            + "HOT:" + lc.GetValueOrDefault(HMSync.Sync.SyncLane.Hot)
-                            + " WARM:" + lc.GetValueOrDefault(HMSync.Sync.SyncLane.Warm)
-                            + " COLD:" + lc.GetValueOrDefault(HMSync.Sync.SyncLane.Cold)
-                            + " HOST:" + lc.GetValueOrDefault(HMSync.Sync.SyncLane.Host)
-                            + ". Wire is lane-split (binary, per-lane change detection).");
-                    }
-                }
-                break;
-            case "teardownhousing":
-                // CONTINGENCY ONLY (console command, intentionally not in HelpMessage). The normal
-                // furniture lifecycle is fully handled by the deferred de-draw (despawn on load) +
-                // lean revert (respawn on stop) - this nuclear Dtor(1) territory teardown is NOT in
-                // that path and is kept only as a manual fallback if the de-draw ever fails on some
-                // map. Clunky to type by design; do not wire into auto-flow.
-                DoTeardownHousing();
-                break;
-            case "gposediag":
-                // v0.7.390: audit the object table across a gpose enter->exit cycle. Logs index AND
-                // ContentId side by side every frame (change-gated), so a ContentId appearing at two
-                // indices identifies the clone, and localIdx disagreeing with our own ContentId's index
-                // catches the self-hide in the act. Covers both gpose symptoms in one run.
-                actorVisibility.Diag = !actorVisibility.Diag;
-                chat.Print("[HMSync] gpose diagnostic " + (actorVisibility.Diag ? "ON" : "OFF") +
-                    " - enter gpose, look around, exit. Watch [GPOSEDIAG] in /xllog.");
-                break;
-            case "locodiag":
-                locoDiag.Start();
-                chat.Print("[HMSync] Locomotion diagnostic armed - 15s. Jump, dismount, stop, turn near a peer; watch [LOCODIAG] in /xllog.");
-                break;
-            case "diag":
-                emoteDiag.StartLogging();
-                chat.Print("[HMSync] Diagnostic logging started (LOCAL) - 15 seconds.");
-                break;
-            case "diagpeer":
-                emoteDiag.StartLogging(15000, peer: true);
-                chat.Print("[HMSync] Diagnostic logging started (PEER) - 15 seconds.");
-                break;
-            case "dumpstructs":
-                try
-                {
-                    var dumpPath = StructDumper.Dump(pluginInterface.ConfigDirectory.FullName);
-                    log.Information("[HMSync] Struct dump written to " + dumpPath);
-                    chat.Print("[HMSync] Struct dump written to: " + dumpPath);
-                }
-                catch (Exception ex)
-                {
-                    log.Error("[HMSync] Struct dump failed: " + ex);
-                    chat.Print("[HMSync] Struct dump failed: " + ex.Message);
-                }
-                break;
             case "mount":
                 // S197f ASYNC complete: /hms mount SELF-mounts the local player. The two proven halves,
                 // now joined:
@@ -2425,7 +1368,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
                 //   • "/hms mount <id>" while THAT mount (or any, engine-toggle) is out → dismount; else mount it.
                 // This makes the dynamic Mount/Dismount button and a repeated row-click both dismount as expected.
                 {
-                    var curMount = CurrentMountId();
+                    var curMount = cosmetics.CurrentMountId();
                     short reqMount;
                     var marg = arg?.Trim() ?? "";
                     if (marg.Length == 0)
@@ -2436,13 +1379,13 @@ public sealed class HMSyncPlugin : IDalamudPlugin
                         {
                             var recent = config.RecentMounts;
                             if (recent.Count == 0)
-                            { chat.Print("[HMSync] No recent mount to summon. Try /hms mount <id> or pick one in the Character tab."); break; }
+                            { chat.Print("[HMSync] 没有最近使用的坐骑。请用 /hms mount <ID>，或在“角色 → 坐骑”中选择。"); break; }
                             reqMount = (short)recent[0];
                         }
                     }
                     else if (!short.TryParse(marg, out reqMount))
                     {
-                        chat.Print("[HMSync] Usage: /hms mount [id]  (bare = most recent / dismount if mounted; 0 = dismount).");
+                        chat.Print("[HMSync] 用法：/hms mount [ID]（不带参数 = 骑最近的坐骑，已骑乘时下坐骑；0 = 下坐骑）。");
                         break;
                     }
                     // Toggle: clicking the mount that's already out (or "0") dismounts.
@@ -2454,52 +1397,32 @@ public sealed class HMSyncPlugin : IDalamudPlugin
                         case StateApplyService.MountResult.Mounted:
                             noclip.EnableFlight();
                             config.PushRecentMount((ushort)reqMount);
-                            chat.Print("[HMSync] Mounted " + reqMount + ".");
+                            chat.Print("[HMSync] 已骑乘坐骑 " + reqMount + "。");
                             break;
                         case StateApplyService.MountResult.Dismounted:
                             noclip.DisableFlight();
-                            chat.Print("[HMSync] Dismounted.");
+                            chat.Print("[HMSync] 已下坐骑。");
                             break;
                         case StateApplyService.MountResult.InvalidId:
-                            chat.Print("[HMSync] Invalid mount ID " + reqMount + ". No such mount exists.");
+                            chat.Print("[HMSync] 坐骑 ID " + reqMount + " 无效，不存在该坐骑。");
                             break;
                         case StateApplyService.MountResult.NoLocalPlayer:
-                            chat.Print("[HMSync] Can't mount: no local player.");
+                            chat.Print("[HMSync] 无法骑乘：未找到本地角色。");
                             break;
                     }
                 }
                 break;
-            case "housingdiag":
-                // S145 [HOUSINGDIAG]: read-only decoration-state dump. "/hms housingdiag" starts,
-                // "/hms housingdiag stop" stops early. Walk into the FC room while it runs.
-                if (arg != null && arg.Equals("stop", StringComparison.OrdinalIgnoreCase))
-                {
-                    zoneLoad.StopHousingDiag();
-                    chat.Print("[HMSync] HOUSINGDIAG stopped.");
-                }
-                else
-                {
-                    zoneLoad.StartHousingDiag();
-                    chat.Print("[HMSync] HOUSINGDIAG started - now run the test sequence (see chat/log). Auto-stops in ~20s.");
-                }
-                break;
-            case "furndiag":
-                // v0.7.422 [FURNDIAG]: one-shot dump of every furniture-manager object AND every
-                // GOM slot in the EventObjectManager range (440-500): kind, RenderFlags, DrawObject,
-                // visibility, position. Run once with leaked items VISIBLE (post-hop) and once with
-                // them hidden (post-initial-load); the diff names the rendering object + its kind.
-                zoneLoad.DumpFurnDiag();
-                chat.Print("[HMSync] FURNDIAG dumped - see log.");
-                break;
             case "maps":
                 // S240: open the consolidated window on the Zones tab.
                 ui.OpenZones();
-                chat.Print("[HMSync] Opened HM-Sync window (Zones).");
+                chat.Print("[HMSync] 已打开 HMSync 窗口（地图页）。");
                 break;
-            case "displayarms": DoToggleDisplayArms(); break;
-            case "displayhead": DoToggleDisplayHead(); break;
-            case "visor": DoToggleVisor(); break;
-            default: chat.Print("[HMSync] Unknown: " + sub); break;
+            case "displayarms": cosmetics.ToggleDisplayArms(); break;
+            case "displayhead": cosmetics.ToggleDisplayHead(); break;
+            case "visor": cosmetics.ToggleVisor(); break;
+            default:
+                if (!TryRunDebugCommand(sub, arg)) chat.Print("[HMSync] 未知命令：" + sub);
+                break;
         }
     }
 
@@ -2514,21 +1437,21 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         }
 
         var localPlayer = objectTable.LocalPlayer;
-        if (localPlayer == null) { chat.Print("[HMSync] No local player."); return; }
+        if (localPlayer == null) { chat.Print("[HMSync] 未找到本地角色。"); return; }
 
         // Guard: if the heartbeat sig didn't resolve (a patch broke the signature), starting a session would suppress
         // the heartbeat too and disconnect you. Fail loudly here instead. (The one opcode/sig failure mode - §14.)
         if (!packetFilter.HeartbeatResolved)
         {
-            chat.Print("[HMSync] Cannot start: a game patch changed the heartbeat signature.");
-            chat.Print("[HMSync] Starting a session now would disconnect you. This needs a plugin update to fix the signature.");
+            chat.Print("[HMSync] 无法开房：游戏更新改变了心跳包特征码。");
+            chat.Print("[HMSync] 现在开始会话会导致掉线，需要等插件更新修复特征码。");
             return;
         }
 
         // The typed value is the room PASSWORD (the relay generates the opaque RoomId). Blank → auto-generate a short,
         // shareable one (shown in-session so the host can read it out); a custom /hms start <pw> still works.
         var password = (code ?? "").Trim();
-        if (password.Length == 0) { password = GenerateShortPassword(); chat.Print("[HMSync] Room password: " + password); }
+        if (password.Length == 0) { password = GenerateShortPassword(); chat.Print("[HMSync] 房间密码：" + password); }
 
         DoStartAsync(password, LocalContentId(), localPlayer.EntityId, localPlayer.Name.TextValue);
     }
@@ -2546,14 +1469,14 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         }
 
         var localPlayer = objectTable.LocalPlayer;
-        if (localPlayer == null) { chat.Print("[HMSync] No local player."); return; }
+        if (localPlayer == null) { chat.Print("[HMSync] 未找到本地角色。"); return; }
 
         // Same heartbeat guard as a networked session - solo still engages the packet filter, so a broken heartbeat sig
         // would disconnect. Fail loudly instead. (§14.)
         if (!packetFilter.HeartbeatResolved)
         {
-            chat.Print("[HMSync] Cannot start solo: a game patch changed the heartbeat signature.");
-            chat.Print("[HMSync] Starting now would disconnect you. This needs a plugin update to fix the signature.");
+            chat.Print("[HMSync] 无法开始单人会话：游戏更新改变了心跳包特征码。");
+            chat.Print("[HMSync] 现在开始会导致掉线，需要等插件更新修复特征码。");
             return;
         }
 
@@ -2563,99 +1486,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         relay.SoloMode = true;
 
         ui.SetStatus("Solo");
-        chat.Print("[HMSync] Solo session ready. Load a map to start the scene. /hms stop to end.");
-    }
-
-    // S328p - say-passthrough pre-flight, run at every session start. Checks the game version against the stamp the
-    // opcodes were confirmed on; if the game has patched since, the opcodes are UNVERIFIED → the passthrough stays
-    // shut and the user is prompted to re-learn (fail-closed on patch). Otherwise loads the configured opcodes and
-    // arms the passthrough. Wires the drift handler so a mid-session rotation (validator failures) also shuts it.
-    private bool PrepareSayPassthrough()
-    {
-        // Wire drift → shut + notify (idempotent; safe to set each start).
-        packetFilter.OnDriftDetected = () => RunOnMainThread(() =>
-        {
-            packetFilter.PassSayChat = false;
-            packetFilter.PassSayChatOut = false;
-            config.SayOpcodesVerified = false;
-            config.Save();
-            sayDriftBanner = true;
-            chat.PrintError("[HMSync] The /say passthrough was shut off automatically: the chat packet no longer looks like chat, " +
-                "which usually means a game patch changed it. Your /say won't reach session members until you re-learn it " +
-                "(Config tab → Say opcodes → Re-learn). Everything else is unaffected.");
-        });
-
-        // Stage 2 (D-16): PlayerSpawn opcode SELF-HEAL. Fires on the network thread when the room pass-through detects the
-        // spawn signature on a rotated opcode and re-seeds itself (walk-in instantiation recovers WITHOUT a plugin update).
-        // Positive event - inform the user their session self-repaired; no config to change on their side.
-        packetFilter.OnSpawnOpcodeRelearned = op => RunOnMainThread(() =>
-        {
-            log.Information("[HMSync] [RELEARN] PlayerSpawn opcode self-healed to " + op + " (0x" + op.ToString("X3") + ").");
-            chat.Print("[HMSync] Auto-recovered: the game's player-spawn packet had shifted (likely a patch), and HMS re-learned " +
-                "it on its own. Late-joining session members will appear normally again — no action needed.");
-        });
-
-        // Stage 2b (D-16): DespawnCharacter opcode SELF-HEAL. Fires on the network thread when the correlation scan (a2==me
-        // + a known-spawned leaver, repeated across distinct departures) re-seeds the despawn opcode. Restores phantom
-        // cleanup for departed players without a plugin update.
-        packetFilter.OnDespawnOpcodeRelearned = op => RunOnMainThread(() =>
-        {
-            log.Information("[HMSync] [RELEARN] DespawnCharacter opcode self-healed to " + op + " (0x" + op.ToString("X3") + ").");
-            chat.Print("[HMSync] Auto-recovered: the game's player-despawn packet had shifted (likely a patch), and HMS re-learned " +
-                "it on its own. Players who leave the area will stop leaving a lingering copy behind — no action needed.");
-        });
-
-        string gameVersion = GetGameVersion();
-        // F1: only run the patch-detection when we could actually READ the live version. An empty read (CS not ready /
-        // exception) is NOT evidence of a patch - comparing "" against a real stamp would falsely trip the drift branch
-        // and shut a perfectly-good passthrough. Skip the check and leave the current verified state untouched.
-        if (string.IsNullOrEmpty(gameVersion))
-        {
-            log.Warning("[HMSync] /say passthrough: could not read the live game version; skipping patch-change check " +
-                "and leaving the current opcode state as-is.");
-        }
-        // If the game has patched since these opcodes were confirmed, treat them as unverified until re-learned.
-        else if (!string.IsNullOrEmpty(config.SayOpcodesGameVersion) && config.SayOpcodesGameVersion != gameVersion && config.SayOpcodesVerified)
-        {
-            config.SayOpcodesVerified = false;
-            config.Save();
-            sayDriftBanner = true;
-            chat.PrintError("[HMSync] The game was patched since the /say opcodes were last confirmed (" + config.SayOpcodesGameVersion +
-                " → " + gameVersion + "). The /say passthrough is off until you re-learn it (Config tab → Say opcodes → Re-learn), " +
-                "so it can't accidentally pass the wrong packet. Everything else works normally.");
-        }
-
-        if (!config.SayOpcodesVerified)
-        {
-            packetFilter.PassSayChat = false;
-            packetFilter.PassSayChatOut = false;
-            // F4: say WHY it's shut so the closed state is diagnosable from the log, not silent.
-            log.Information("[HMSync] /say passthrough stays off: opcodes are not verified for this game version. " +
-                "Re-learn them (Config tab → Say opcodes → Re-learn) to enable it.");
-            return false;   // stay shut until re-learned
-        }
-
-        // v0.7.462 (P2): belt-and-suspenders - never arm with an EMPTY version stamp. A stamp is only written
-        // by Re-learn (which captures live opcodes for the running version). Empty means "never learned on any
-        // known version", so even if Verified somehow reads true, the opcodes aren't trustworthy for THIS game
-        // version. Fail closed. (The default is now unverified, so this is a second guard, not the primary one.)
-        if (string.IsNullOrEmpty(config.SayOpcodesGameVersion))
-        {
-            packetFilter.PassSayChat = false;
-            packetFilter.PassSayChatOut = false;
-            config.SayOpcodesVerified = false;
-            config.Save();
-            // F4: this branch means Verified read true but there's no version stamp - the opcodes were never captured
-            // for any known version. Log it (rare, but otherwise invisible) instead of shutting silently.
-            log.Warning("[HMSync] /say passthrough stays off: opcodes were marked verified but carry no game-version " +
-                "stamp, so they can't be trusted for this version. Re-learn them to enable it.");
-            return false;
-        }
-
-        packetFilter.ConfigureSayOpcodes(config.SayOutboundOpcode, config.SayInboundOpcode);
-        packetFilter.PassSayChat = true;
-        packetFilter.PassSayChatOut = true;
-        return true;
+        chat.Print("[HMSync] 单人会话已就绪。加载一张地图即可开始，/hms stop 结束。");
     }
 
     // b263/b266: the lab dressings join the stage list; TT-backed ones show in the zone tree under their territory, TT-less ones in the Cutscenes chip.
@@ -2733,32 +1564,32 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             {
                 // Success ("Lobby open") now waits for the relay's RoomJoined (see OnRoomJoined) - connect-ok only
                 // means the socket opened and JoinRoom was sent; a refusal (e.g. AlreadyHosting) still arrives after.
-                if (!ok) chat.Print("[HMSync] Failed to connect to relay.");
+                if (!ok) chat.Print("[HMSync] 连接中继失败。");
             });
         }
-        catch (Exception ex) { RunOnMainThread(() => chat.Print("[HMSync] Error: " + ex.Message)); }
+        catch (Exception ex) { RunOnMainThread(() => chat.Print("[HMSync] 出错：" + ex.Message)); }
     }
 
     private void DoJoin(string code)
     {
         var localPlayer = objectTable.LocalPlayer;
-        if (localPlayer == null) { chat.Print("[HMSync] No local player."); return; }
+        if (localPlayer == null) { chat.Print("[HMSync] 未找到本地角色。"); return; }
 
         if (!packetFilter.HeartbeatResolved)
         {
-            chat.Print("[HMSync] Cannot join: a game patch changed the heartbeat signature.");
-            chat.Print("[HMSync] Joining now would disconnect you. This needs a plugin update to fix the signature.");
+            chat.Print("[HMSync] 无法加入：游戏更新改变了心跳包特征码。");
+            chat.Print("[HMSync] 现在加入会导致掉线，需要等插件更新修复特征码。");
             return;
         }
 
         if (relay.IsConnected || relay.Reconnecting)
         {
-            chat.Print("[HMSync] Leaving current session.");
+            chat.Print("[HMSync] 正在离开当前会话。");
             DoLeaveInternal(silent: true);
         }
 
         var password = (code ?? "").Trim();
-        if (password.Length == 0) { chat.Print("[HMSync] Enter the room password to join."); return; }
+        if (password.Length == 0) { chat.Print("[HMSync] 请输入房间密码再加入。"); return; }
 
         DoJoinAsync(password, LocalContentId(), localPlayer.EntityId, localPlayer.Name.TextValue);
     }
@@ -2773,7 +1604,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             var nearby = EnumerateNearbyContentIds();
             if (nearby.Length == 0)
             {
-                RunOnMainThread(() => chat.Print("[HMSync] Nobody nearby is hosting - you must be in visual range of the host to join."));
+                RunOnMainThread(() => chat.Print("[HMSync] 附近没有人在开房。加入时需要在房主的可视范围内。"));
                 return;
             }
             var ok = await relay.Connect(config.RelayUrl, "", createIfMissing: false, password: password, nearbyContentIds: nearby, contentId, entityId, charName);
@@ -2781,10 +1612,10 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             {
                 // Success ("Joined") now waits for RoomJoined (see OnRoomJoined). Connect-ok is just socket+JoinRoom; a
                 // wrong-password / no-host-nearby refusal arrives as an Error after this and must NOT read as "joined".
-                if (!ok) chat.Print("[HMSync] Failed to reach the relay.");
+                if (!ok) chat.Print("[HMSync] 无法连接到中继。");
             });
         }
-        catch (Exception ex) { RunOnMainThread(() => chat.Print("[HMSync] Error: " + ex.Message)); }
+        catch (Exception ex) { RunOnMainThread(() => chat.Print("[HMSync] 出错：" + ex.Message)); }
     }
 
     // The ContentIds of every player character currently in our object table (visual range), sent on Join so the relay
@@ -2808,9 +1639,6 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         return ids.ToArray();
     }
 
-    // Quick-load from the Recent list: if idle, silently start a solo lobby first (so there's map authority), then
-    // load; if already in a session, just load. The load itself goes synthetic (EngageSyntheticSession in DoLoad) -
-    // the filter comes up before the zone changes, so nothing is exposed.
     // COSM_1_016: bridge for StateApplyService.SkillReplay - an unsafe method (not a lambda) because the delegate
     // takes a Character*, which can't be an implicitly-typed lambda parameter in this non-unsafe class.
     private unsafe void SkillReplayBridge(FFXIVClientStructs.FFXIV.Client.Game.Character.Character* caster,
@@ -2818,49 +1646,13 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         FFXIVClientStructs.FFXIV.Client.Game.Character.Character* target)
         => skillSync.ReplayOn(caster, actionId, actionType, targetPos, target);
 
+    // Quick-load from the Recent list: if idle, silently start a solo lobby first (so there's map authority), then
+    // load; if already in a session, just load. The load itself goes synthetic (EngageSyntheticSession in DoLoad) -
+    // the filter comes up before the zone changes, so nothing is exposed.
     private void DoQuickLoad(uint territoryId)
     {
         if (!relay.IsSessionActive) DoStartSolo();
         if (relay.IsSessionActive) DoLoad(territoryId);
-    }
-
-    // NB-18-RETEST (2026-08-02, Fable): cold-entry discriminator for the layer-filter-key mechanism. Arms a
-    // one-shot key override on the CreateScene detour (see ZoneLoadService.PendingCastKeyOverride), which passes
-    // the forced key AND zeroes the territoryId arg - the argument set FindFilter (0x717930) keys on, since it
-    // consults the key only when the layout TT is 0. Earlier NB-18 test overrode only the key (left TT=919) so
-    // FindFilter(919) always returned the base cast - the confound. This MUST be a COLD entry: a same-zone reload
-    // can be served a cached/prefetched layout (0x70cb9b promotion, LoadedLayouts find at 0x70c960) regardless of
-    // key. Predicted observable if live: 919 + key 257010 + TT->0 -> war-memorial cenotaph, ~98 NPCs. Debug-gated.
-    private void DoCastTest(string? arg)
-    {
-        var parts = (arg ?? "").Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length < 2 || !uint.TryParse(parts[0], out var tt) || !uint.TryParse(parts[1], out var key))
-        {
-            chat.Print("[HMSync] usage: /hms casttest <territoryId> <key>   (e.g. /hms casttest 919 257010). Load COLD - not the zone you're already in.");
-            return;
-        }
-        if (zoneLoad.CurrentLoadedZone == tt)
-        {
-            chat.Print("[HMSync] Already in " + tt + " - that would be a WARM reload (cached layout). Leave the zone first, then re-run for a cold entry.");
-            return;
-        }
-        zoneLoad.PendingCastKeyOverride = key;
-        chat.Print("[HMSync] [CASTTEST] armed key " + key + " (TT->0) for the next load; loading " + tt + " cold...");
-        DoQuickLoad(tt);
-    }
-
-    // NB-19 Phase 1 (2026-08-02, Fable): toggle the quest-read DIAGNOSTIC log. The spoof itself is automatic — a
-    // per-zone policy arms inside LoadZone and drives populace visibility with NO command needed. This just turns on
-    // read-logging so you can watch the real→spoofed quest reads during a virtual load: each distinct (fn,questId,
-    // result) logs once, SPOOFED reads annotated, chain ids 4735-4743 flagged. Watch [QUESTSPOOF] in /xllog; auto-
-    // closes after ~2 min.
-    private void DoQuestProbe()
-    {
-        bool on = questSpoof.ToggleLogReads();
-        if (on)
-            chat.Print("[HMSync] [QUESTSPOOF] read-log on (~2 min). Load 1160 to see the spoofed quest reads in /xllog (chain 4735-4743).");
-        else
-            chat.Print("[HMSync] [QUESTSPOOF] read-log off.");
     }
 
     // Engage the synthetic session - the packet filter plus everything that isolates you from the real server and
@@ -2887,8 +1679,8 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         if (!packetFilter.CanEnable)
         {
             AbortPendingLoad();
-            chat.Print("[HMSync] Cannot start the private session: a game patch changed a packet signature.");
-            chat.Print("[HMSync] Loading now would expose you to the real server. This needs a plugin update to fix the signature.");
+            chat.Print("[HMSync] 无法开始私人会话：游戏更新改变了数据包特征码。");
+            chat.Print("[HMSync] 现在加载会把你的真实动作暴露给服务器，需要等插件更新修复特征码。");
             return false;
         }
         if (!RecommendedOriginUses.Contains(originUse))
@@ -2902,7 +1694,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         }
         packetFilter.Enable();
         sayFilter.Active = true;   // S328v: hide non-session /say + range-cull members
-        PrepareSayPassthrough();   // S328p: version-check + configure opcodes + arm (fail-closed if unverified/patched)
+        sayPassthrough.Prepare();   // S328p: version-check + configure opcodes + arm (fail-closed if unverified/patched)
         // D-16: arm the read-only room roster. Resolve PlayerSpawn/DespawnCharacter by NAME from the opcode map (the
         // durable identity - numbers rotate per patch) and push them in. A name absent from the loaded map yields an
         // empty set → tracking is inert for that packet (fail-closed). The register only READS the spawn/despawn keys to
@@ -2982,7 +1774,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         zoneLoad.ActiveStageBg = null;
         pendingEx6Load = false;
         pendingAutoCarpetForEx6 = false;
-        pendingBookmark = null;
+        bookmarks.CancelPending();
     }
 
     // v0.7.348: extract the short stage tag from a cutscene bg path - "ffxiv/ocn_o1/evt/o1e1/level/o1e1" → "o1e1"
@@ -2996,9 +1788,9 @@ public sealed class HMSyncPlugin : IDalamudPlugin
 
     private void DoLoad(uint territoryId)
     {
-        if (!relay.IsSessionActive) { chat.Print("[HMSync] Not in a session."); return; }
-        if (!relay.HasMapAuthority) { chat.Print("[HMSync] Only the host can load zones."); return; }
-        if (!zoneLoad.IsValidTerritory(territoryId)) { chat.Print("[HMSync] Invalid territory ID."); return; }
+        if (!relay.IsSessionActive) { chat.Print("[HMSync] 当前不在会话中。"); return; }
+        if (!relay.HasMapAuthority) { chat.Print("[HMSync] 只有房主可以加载地图。"); return; }
+        if (!zoneLoad.IsValidTerritory(territoryId)) { chat.Print("[HMSync] 地图 ID 无效。"); return; }
         lastKeyZone = 0;   // an ordinary load is the default layout; ArmKeyAndLoad records its key after the load
 
         // NB-20: NPC hides are per-map (durable store: config.MapNpcHide). Restore the OUTGOING map's NPCs at load start;
@@ -3025,14 +1817,14 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         // the stage name when this is a swap load; fall back to the territory name for a plain zone load.
         var zoneName = (stageBg != null ? cutscene.GetStageName(stageBg) : null) ?? zoneLoad.GetZoneName(territoryId);
 
-        // Spawn resolution (shared with 「回到出生点」, see ResolveSessionSpawn). The dressing armed for this load counts.
-        var spawn = ResolveSessionSpawn(territoryId, stageBg, dressing.ArmedRow, out var spawnFacing);
+        // Spawn resolution (shared with 「回到出生点」, see MovementController.ResolveSpawn). The dressing armed for this load counts.
+        var spawn = movement.ResolveSpawn(territoryId, stageBg, dressing.ArmedRow, out var spawnFacing);
 
         // v0.7.348: for a cutscene swap stage the parenthetical should read the STAGE tag (e.g. "o1e1"), not the donor
         // territory id (999). Derive the tag from the stage bg's last path segment; fall back to the territory id for a
         // plain zone load.
         string loadTag = stageBg != null ? StageTagFromBg(stageBg) : territoryId.ToString();
-        chat.Print("[HMSync] Loading " + zoneName + " (" + loadTag + ").");
+        chat.Print("[HMSync] 正在加载 " + zoneName + "（" + loadTag + "）。");
 
         // Go synthetic BEFORE the zone changes - the filter must be up before we leave the real map, or the server
         // sees us at the synthetic coordinates. Idempotent (no-op if already synthetic on a subsequent load); aborts
@@ -3062,7 +1854,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             foreach (var st in cutscene.Stages) if (st.DressingRow == dressing.ActiveRow) { recentKey = st.Key; break; }
         config.PushRecentPlace(territoryId, recentKey);
 
-        // v0.7.475 (was v0.7.429, supersedes S326u): reset the WEATHER pick per load, exactly like BGM below.
+        // v0.7.475 (was v0.7.429, supersedes S326u): reset the WEATHER (and BGM) pick per load.
         // The reset is still right but the REASON changed and the old wording is now false - PushMapState no
         // longer resolves a pick, it broadcasts the LIVE sky. Which is what makes the reset safe: on a fresh
         // load the live sky IS the new zone's native weather, so clearing the pick and reading reality agree.
@@ -3073,12 +1865,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         // but peers mirrored the illegal id verbatim → invalid render → the "peers stuck on none/atmospheric
         // while the host sees sunny skies" desync. Map load resets everyone to the zone default; subsequent
         // host picks sync as before.
-        config.MapWeatherId = 0;    // pick does not carry across loads
-        config.MapWeatherDonor = 0; // b183: the day/night graft donor is per-scene too — don't ride into the new zone
-        config.MapWeatherForced = false;   // NB-44: a fresh load carries NO explicit pick → the load reassert ships forced=false → peers keep their own native sky
-        mapSettings.WeatherId = 0;  // service copy too, so post-load Reassert resolves the NEW zone's default
-        mapSettings.WeatherDonor = 0;
-        mapSettings.WeatherForced = false;   // 显式指定不跨地图保留，Reassert 回到本图默认天气
+        mapControl.ResetPicksForLoad();   // weather + BGM picks and the guest apply latches (see the BGM note below)
         // WEATHER-CRAM (2026-08-16): a crammed foreign sky (WeatherCramService restamp) must NOT ride across a map
         // change. The restamp hook keeps stamping the captured donor block every frame regardless of zone, so without
         // this the new map loads under the old zone's crammed sky (user report: "not cleared by map change"). Stop the
@@ -3099,16 +1886,8 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         // pop as None/atmospheric" bug). null on a plain zone load → unchanged donor/TT resolution.
         mapSettings.ActiveStageBgForWeather = stageBg;
 
-        ArmMapReassert();   // S326: re-apply host map-state once the load settles (load clobbers weather/time)
-        ArmMapReveal();     // v0.7.448: reveal this map's HUD fog once the load settles (local; restored on exit)
-
-        // S327l: reset BGM to the NEW zone's default on load - a pick from the previous map must not carry over (it
-        // would show/play the wrong zone's track). The display reads live, but resetting the stored pick keeps the
-        // picker/broadcast honest. lastAppliedPeerBgm reset so guests re-apply cleanly.
-        config.MapBgmId = 0;   // 0 = follow the zone's natural/default music (no forced override)
-        mapSettings.BgmId = 0; // S327v: reset the service copy too so post-load Reassert resolves the NEW zone default
-        lastAppliedPeerBgm = 0;
-        lastAppliedPeerWeather = -1; lastAppliedPeerDonor = uint.MaxValue;   // b184: clear the graft-engage latch so the NEW zone re-applies its (weather,donor) fresh
+        mapControl.ArmReassert();   // S326: re-apply host map-state once the load settles (load clobbers weather/time)
+        mapReveal.Arm();     // v0.7.448: reveal this map's HUD fog once the load settles (local; restored on exit)
 
         // v0.7.332: if this load is a cutscene stage (ActiveStageBg set by CutsceneStageService.LoadStage), carry the
         // stage bg path + name so peers run the same donor-load-with-bg-swap instead of loading only the donor territory.
@@ -3128,28 +1907,21 @@ public sealed class HMSyncPlugin : IDalamudPlugin
 
         ui.SetStatus("Zone: " + zoneName);
         // Only mention peers when there actually are some (solo sessions have none - "broadcast sent to peers" was a lie).
-        chat.Print(stateApply.Peers.Count > 0 ? "[HMSync] Loaded. Synced to peers." : "[HMSync] Loaded.");
+        chat.Print(stateApply.Peers.Count > 0 ? "[HMSync] 加载完成，已同步给成员。" : "[HMSync] 加载完成。");
     }
-
-    private void DoTeardownHousing()
-    {
-        chat.Print("[HMSync] Attempting IndoorTerritory teardown (Dtor) - watch for furniture removal or crash.");
-        zoneLoad.TeardownHousing();
-    }
-
 
     private void DoReload()
     {
-        if (!zoneLoad.IsZoneLoaded) { chat.Print("[HMSync] No zone loaded."); return; }
+        if (!zoneLoad.IsZoneLoaded) { chat.Print("[HMSync] 当前没有加载地图。"); return; }
         var peerIndices = stateApply.GetPeerObjectIndices();
         zoneLoad.ReloadZone(peerIndices);
         actorVisibility.Refresh();
-        chat.Print("[HMSync] Zone reloaded.");
+        chat.Print("[HMSync] 已重新加载地图。");
     }
 
     private void DoLeave()
     {
-        if (!relay.IsSessionActive) { chat.Print("[HMSync] Not in a session."); return; }
+        if (!relay.IsSessionActive) { chat.Print("[HMSync] 当前不在会话中。"); return; }
         DoLeaveInternal(silent: false);
     }
 
@@ -3225,8 +1997,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         mapSettings.ResetKeyframeGraftForSession();
         mapSettings.RestoreBgm();            // S327s: release our forced BGM so the real zone's music resumes (not a stuck synthetic track)
         config.MapBgmId = 0;                 // S327v: clear the stored pick so a re-host starts from the zone default, not a stale custom track
-        lastAppliedPeerBgm = 0;              // S327s: clear the latch so a re-join re-engages BGM cleanly
-        lastAppliedPeerWeather = -1; lastAppliedPeerDonor = uint.MaxValue;   // b184: same for the graft-engage latch
+        mapControl.ResetGuestLatches();      // S327s / b184: a re-join re-engages BGM and the graft cleanly
 
         stateCapture.Stop();
         stateApply.Stop();
@@ -3236,20 +2007,16 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         lobbyNameplate.Reset();   // b195: revert any lobby-applied nameplates + forget cached peer names on session teardown
         lightsOut.RestoreAll();   // Q-0010: restore any suppressed dungeon lights/flames + clear intent on session teardown
 
-        bool announceMovement = noclip.IsActive;
-
         // S292: clear ALL movement state (flight, noclip, flat) BEFORE Revert. The flying mount's
         // movement controller writes the actor position EVERY frame while flight is active - it was
         // overwriting our restore SetPosition each tick (drift frozen at 72.4 for 30 frames). Flight
         // MUST be off before the restore poll runs, or the restore can never land. The S289 concern
         // (revoking flight while airborne triggers the game's relocate) is moot here: we reload the zone
         // immediately, and the held packet filter + deferred restore own the landing.
-        noclip.Disable();
         // v0.7.259: no notification on auto-disable - movement modes dropping on leave is expected, not news.
-
         // S320: carpet is a session/map convenience - drop it on stop|leave too (notifies via its own
         // StatusReport; idempotent, so the ZoneWillChange fired by Revert's reload won't double-notify).
-        carpet.Disable();
+        movement.DisableAll();
 
         // v0.7.419 - POSTURE SANITISE ON EXIT. Same pattern as the mount/minion/ornament teardown:
         // clear any posture the player is in (whether inherited from origin or acquired during the
@@ -3263,7 +2030,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         // recorded original discovery bytes (restore-to-snapshot, never to zero - genuine progress is
         // preserved), and delete the crash-recovery file. All stop/leave paths funnel here, so a clean exit
         // always sanitises; only a hard crash bypasses it, which the on-load crash-recovery sweep handles.
-        SanitiseRevealedMaps();
+        mapReveal.SanitiseRevealedMaps();
 
         // v0.7.419 - release any locked gaze. DriveGazeSlot's release path (LookMode=0) fires in the
         // per-frame loop, but Stop() killed that loop above - so a Locked gaze that was on at Stop()
@@ -3299,7 +2066,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         if (packetFilter.IsActive && !zoneLoad.HomeRestoreArmed)
         {
             packetFilter.Disable();
-            if (!silent) chat.Print("[HMSync] Packet filter OFF.");
+            if (!silent) chat.Print("[HMSync] 封包过滤已关闭。");
         }
 
         _ = relay.Disconnect();
@@ -3307,7 +2074,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         if (!silent)
         {
             ui.SetStatus("Disconnected");
-            chat.Print("[HMSync] Left session.");
+            chat.Print("[HMSync] 已离开会话。");
         }
     }
 
@@ -3319,10 +2086,10 @@ public sealed class HMSyncPlugin : IDalamudPlugin
     // "end it for all" lever that a stray button-tap can't trigger.
     private void DoStop()
     {
-        if (!relay.IsSessionActive) { chat.Print("[HMSync] Not in a session."); return; }
+        if (!relay.IsSessionActive) { chat.Print("[HMSync] 当前不在会话中。"); return; }
         if (relay.IsConnected && relay.IsHost)
         {
-            chat.Print("[HMSync] Ending the session for everyone…");
+            chat.Print("[HMSync] 正在为所有人结束会话…");
             // Send SessionEnd and let it flush BEFORE local teardown - DoLeaveInternal calls Disconnect(), which
             // closes the socket, so a fire-and-forget SessionEnd could be dropped before peers receive it. Chain the
             // teardown onto the send's completion (back on the main thread). Bounded: SendSessionEnd is best-effort.
@@ -3332,638 +2099,14 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         DoLeaveInternal(silent: false);   // non-host / solo → plain leave (same as the GUI button and /hms leave)
     }
 
-    // Movement modes (fly / noclip / carpet) may only be ENABLED with a zone loaded (except in debug) - flying or
-    // noclipping on an un-loaded real map is the open anti-cheat exposure. Disabling is always allowed. Gated at the
-    // command layer so both the /hms commands and the UI pills (which route through it) hit the same gate.
-    // v0.7.262: movement (fly/noclip/carpet) is gated on an ACTIVE SESSION or debug - the packet filter that a session
-    // brings up is what makes movement safe; a merely-loaded zone outside a session is real-server exposure. Previously
-    // this was IsZoneLoaded||debug, and because each button re-implemented its own check, the carpet button added in the
-    // redesign inherited the weaker zone-loaded gate. Now there's ONE capability gate and every button routes through it.
-    private bool MovementEnableAllowed() => relay.IsSessionActive || config.ShowDebugCommands;
-
-    // v0.7.445: fly / noclip / carpet are all movement affordances that, on the LIVE real zone, amount
-    // to a teleport-to-target cheat (start any session - solo, host, or joined - and before loading a
-    // map you're standing on the real world; toggling movement then stopping lands you at the targeted
-    // position; carpet is the same, just slower). So all three gate together on whether HMS has actually
-    // loaded an environment. IsZoneLoaded is true for a loaded map AND for a cutscene swap stage (both
-    // go through the LoadZone path - a cutscene is an HMS environment via a donor territory), so
-    // cutscenes get movement freely, exactly like a loaded map. When NOT on an HMS environment (i.e. the
-    // live zone), movement is allowed only under the second-tier research mode (/hms debug, itself only
-    // reachable with the Config debug checkbox on) - so leaving the checkbox on isn't enough to stumble
-    // onto a movement cheat. Replaces the old "in a session OR debug checkbox" gate, which leaked because
-    // any session (including solo) satisfied it while still on the live map.
-    private bool MovementResearchAllowed() => zoneLoad.IsZoneLoaded || zoneLoad.ResearchMode;
-
-    private void DoToggleFly()
-    {
-        // v0.7.445: allowed on an HMS-loaded environment (map or cutscene) or under research mode -
-        // never on the bare live zone. Mirrors MovementResearchAllowed so command, button, and inner
-        // toggle all agree.
-        if (!MovementResearchAllowed())
-        {
-            chat.Print("[HMSync] Flight is only available on a loaded map or cutscene.");
-            return;
-        }
-        noclip.ToggleFlight();
-        chat.Print("[HMSync] Flight " + (noclip.FlightActive ? "ON - jump to fly" : "OFF"));
-    }
-
-    private void DoToggleNoclip()
-    {
-        // v0.7.445: allowed on an HMS-loaded environment (map or cutscene) or under research mode.
-        if (!MovementResearchAllowed())
-        {
-            chat.Print("[HMSync] Noclip is only available on a loaded map or cutscene.");
-            return;
-        }
-        bool carpetWasOn = !noclip.NoclipActive && carpet.On;
-        if (carpetWasOn) carpet.Disable();   // 与浮空地板互斥，见 carpet.Enabling
-        noclip.ToggleNoclip();
-        if (noclip.NoclipActive)
-            chat.Print("[HMSync] 自由飞行已开启：WASD 按镜头方向移动，空格上升，Shift 下降，可穿过所有墙。"
-                + (carpetWasOn ? "浮空地板已关闭。" : ""));
-        else
-            chat.Print("[HMSync] 自由飞行已关闭。");
-    }
-
-    // /hms pktcap [opcodes] - toggle inbound-packet capture. With no arg, toggles logging ALL inbound packets (firehose;
-    // use in an inn). With a comma-list (e.g. "103,356"), logs ONLY those opcodes. Logs (opcode, timestamp, payload hex)
-    // to the plugin log; packets are still dropped (behavior unchanged). Lets us learn what specific opcodes carry.
-    // /hms senddiag - toggle the OUTBOUND opcode diagnostic. Logs every outbound opcode + pass/suppress. Reveals the
-    // /say outbound opcode (ChatHandler?) and confirms whether the sender's chat is being dropped before it leaves.
-    // /hms sayfind <text> - the content-correlation say-opcode finder. The standalone command is retired (S328ad), but
-    // this method is KEPT because the Config-tab re-learn auto-capture calls it (RelearnSayOpcodes → DoSayFind("RELEARN")).
-    private void DoSayFind(string? arg)
-    {
-        // Re-learn mode (from the Config tab): arm the finder with a generated marker and, on a hit, update+verify the
-        // inbound opcode in config automatically. Wire the one-time callback here.
-        bool relearn = arg == "RELEARN";
-        if (relearn)
-        {
-            // Symmetric re-learn: BOTH opcodes can rotate on a patch, and they're found on different hooks by
-            // different observers. Outbound (your submission) is captured when YOU say the marker. Inbound (delivery)
-            // is captured when a CO-LOCATED partner says the marker - your own say is local echo, never inbound.
-            var marker = "HMSRELEARN" + Environment.TickCount % 10000;
-            relearnGotOut = false;
-            relearnGotIn = false;
-
-            packetFilter.RelearnArmed = true;
-            // Outbound capture (you say the marker):
-            packetFilter.SayFinderTextOut = marker;
-            packetFilter.OnSayOutOpcodeFound = found => RunOnMainThread(() =>
-            {
-                config.SayOutboundOpcode = found;
-                config.Save();
-                relearnGotOut = true;
-                chat.Print("[HMSync] Re-learn: OUTBOUND /say opcode = " + found + " (0x" + found.ToString("X3") + ") captured.");
-                RelearnMaybeFinish();
-            });
-            // Inbound capture (a co-located partner says the marker):
-            packetFilter.SayFinderText = marker;
-            packetFilter.OnSayOpcodeFound = found => RunOnMainThread(() =>
-            {
-                config.SayInboundOpcode = found;
-                config.Save();
-                relearnGotIn = true;
-                chat.Print("[HMSync] Re-learn: INBOUND /say opcode = " + found + " (0x" + found.ToString("X3") + ") captured.");
-                RelearnMaybeFinish();
-            });
-
-            packetFilter.EnableCaptureOnly();
-            chat.Print("[HMSync] Re-learn armed. Out of session (filter off):");
-            chat.Print("[HMSync]   1. YOU /say this exactly: " + marker + "   → captures the OUTBOUND opcode");
-            chat.Print("[HMSync]   2. A co-located friend /says the same → captures the INBOUND opcode (this also covers /em - same opcode)");
-            chat.Print("[HMSync] (Inbound needs someone else - your own /say is local echo, never received.) Both verify automatically.");
-            return;
-        }
-
-        if (string.IsNullOrWhiteSpace(arg))
-        {
-            packetFilter.SayFinderText = null;
-            packetFilter.SayFinderTextOut = null;
-            packetFilter.DisableCaptureOnly();
-            chat.Print("[HMSync] Say-finder OFF. (Usage: /hms sayfind <text>, then /say that text out of session.)");
-            return;
-        }
-        packetFilter.SayFinderText = arg.Trim();
-        packetFilter.EnableCaptureOnly();   // ensure the receive hook is live to scan inbound
-        chat.Print("[HMSync] Say-finder ARMED for '" + arg.Trim() + "'. Now /say " + arg.Trim() + " (out of session). Watch the log for [SAY-FINDER].");
-    }
-
-    // S328q - called after each re-learn capture. When BOTH opcodes are captured, verify + re-arm the passthrough.
-    // If only one is in so far, report what's still needed (the two captures may arrive seconds apart, or the inbound
-    // may need a partner). Verifying on outbound-only is allowed as a partial win, but flagged.
-    private void RelearnMaybeFinish()
-    {
-        if (relearnGotOut && relearnGotIn)
-        {
-            // F2: don't stamp/verify against an empty version. GetGameVersion() can return "" (CS not ready), and a
-            // verified state with a blank stamp is exactly what the PrepareSayPassthrough empty-stamp guard fails
-            // closed on next start. Keep the captured opcodes but refuse to verify; ask the user to retry so we
-            // stamp a real version. The re-learn stays armed so a moment later (CS ready) it can complete.
-            string learnedVersion = GetGameVersion();
-            if (string.IsNullOrEmpty(learnedVersion))
-            {
-                log.Warning("[HMSync] Re-learn captured both opcodes but the live game version could not be read; " +
-                    "not verifying to avoid an empty stamp.");
-                chat.PrintError("[HMSync] Both /say opcodes were captured, but the game version couldn't be read just now, " +
-                    "so they weren't confirmed. Please run Re-learn again in a moment.");
-                relearnGotOut = false;
-                relearnGotIn = false;
-                return;
-            }
-            packetFilter.RelearnArmed = false;
-            packetFilter.OnSayOpcodeFound = null;
-            packetFilter.OnSayOutOpcodeFound = null;
-            config.SayOpcodesVerified = true;
-            config.SayOpcodesGameVersion = learnedVersion;
-            config.Save();
-            sayDriftBanner = false;
-            packetFilter.ConfigureSayOpcodes(config.SayOutboundOpcode, config.SayInboundOpcode);
-            if (packetFilter.IsActive) { packetFilter.PassSayChat = true; packetFilter.PassSayChatOut = true; }
-            chat.Print("[HMSync] Re-learn complete - both opcodes captured and verified for game version " + config.SayOpcodesGameVersion +
-                " (outbound " + config.SayOutboundOpcode + ", inbound " + config.SayInboundOpcode + "). /em uses the same inbound opcode.");
-        }
-        else if (relearnGotOut)
-        {
-            chat.Print("[HMSync] Outbound captured. Still need INBOUND - have a co-located friend /say the same marker.");
-        }
-        else if (relearnGotIn)
-        {
-            chat.Print("[HMSync] Inbound captured. Still need OUTBOUND - /say the marker yourself.");
-        }
-    }
-
-    // /hms saydiag - toggle the chat diagnostic. Logs every chat message's kind/sender/text via IChatGui (the display
-    // layer), to learn where /say actually arrives and whether the firewall drops it. (S328h: repointed from the wrong
-    // HandleSocialPacket hook - that's the friends-list handler, not chat.)
-    // S328ab: map-reveal investigation. Logs the AgentMap current/selected view + the MapDiscoveryManager persistent
-    // discovery state for the current map. Run it (a) standing in a real, visited zone, and (b) inside a synthetic HMS
-    // session on an unvisited map - compare. This reveals whether the big-map "blank+blinking" gate reads the TRANSIENT
-    // agent fields (safe to drive) or the PERSISTENT discovery bitmap (contamination risk - must never write). No writes.
-    // S328ag: relay bandwidth diagnostic. Shows live in/out rates, session totals, and the per-message-type
-    // breakdown so we can see whether transforms dominate (they will). Sub: "/hms netdiag reset" zeroes the counters
-    // to start a clean measurement window. (The old "dirty on|off" A/B toggle was removed at release hardening -
-    // change-detection is always on now.)
-    private void DoNetDiag(string? arg)
-    {
-        var a = (arg ?? "").Trim().ToLowerInvariant();
-        if (a == "reset") { netStats.Reset(); chat.Print("[HMSync] Net stats reset - measurement window restarted."); return; }
-
-        var (outBps, inBps) = netStats.LiveRates();
-        var el = netStats.Elapsed.TotalSeconds;
-        double avgOut = el > 0 ? netStats.TotalBytesOut / el : 0;
-        double avgIn = el > 0 ? netStats.TotalBytesIn / el : 0;
-        chat.Print("[HMSync] === Net diag ===");
-        chat.Print(string.Format("[HMSync] LIVE:  out {0:F1} KB/s ({1:F0} kbps) | in {2:F1} KB/s ({3:F0} kbps)",
-            outBps / 1024, outBps * 8 / 1000, inBps / 1024, inBps * 8 / 1000));
-        chat.Print(string.Format("[HMSync] AVG:   out {0:F1} KB/s | in {1:F1} KB/s  over {2:F0}s",
-            avgOut / 1024, avgIn / 1024, el));
-        chat.Print(string.Format("[HMSync] TOTAL: out {0:F2} MB ({1} msgs) | in {2:F2} MB ({3} msgs)",
-            netStats.TotalBytesOut / 1048576.0, netStats.TotalMsgsOut, netStats.TotalBytesIn / 1048576.0, netStats.TotalMsgsIn));
-        // Per-type outbound breakdown (which channel dominates).
-        foreach (var kvp in netStats.BytesOutByType)
-        {
-            netStats.MsgsOutByType.TryGetValue(kvp.Key, out var mc);
-            double avgMsg = mc > 0 ? (double)kvp.Value / mc : 0;
-            chat.Print(string.Format("[HMSync]   {0}: {1:F2} MB, {2} msgs, {3:F0} B/msg", kvp.Key, kvp.Value / 1048576.0, mc, avgMsg));
-        }
-    }
-
-    private unsafe void DoMapDiag()
-    {
-        try
-        {
-            var agent = FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentMap.Instance();
-            if (agent == null) { chat.Print("[HMSync] [MAPDIAG] AgentMap null."); return; }
-            log.Information("[HMSync] [MAPDIAG] === AgentMap ===");
-            log.Information("[HMSync] [MAPDIAG] CurrentTerritoryId=" + agent->CurrentTerritoryId
-                + " CurrentMapId=" + agent->CurrentMapId
-                + " CurrentMapDiscoveryFlag=0x" + agent->CurrentMapDiscoveryFlag.ToString("X"));
-            log.Information("[HMSync] [MAPDIAG] SelectedTerritoryId=" + agent->SelectedTerritoryId
-                + " SelectedMapId=" + agent->SelectedMapId
-                + " SelectedMapDiscoveryFlag=0x" + agent->SelectedMapDiscoveryFlag.ToString("X"));
-
-            var disc = FFXIVClientStructs.FFXIV.Client.Game.MapDiscoveryManager.Instance();
-            if (disc == null) { chat.Print("[HMSync] [MAPDIAG] MapDiscoveryManager null (see log for AgentMap)."); return; }
-            uint mapId = agent->CurrentMapId;
-            log.Information("[HMSync] [MAPDIAG] === MapDiscoveryManager (map " + mapId + ") ===");
-            log.Information("[HMSync] [MAPDIAG] IsDiscoveryEnabledForMap(" + mapId + ")=" + disc->IsDiscoveryEnabledForMap(mapId));
-            // Probe the first several region indices - the persistent per-region reveal bits. All-false on an unvisited
-            // map; some-true once explored. If the HUD shows the map while these stay false, the gate is TRANSIENT (safe).
-            var sb = new System.Text.StringBuilder("[HMSync] [MAPDIAG] IsMapRegionDiscovered region0..15: ");
-            for (byte r = 0; r < 16; r++) sb.Append(disc->IsMapRegionDiscovered(mapId, r) ? '1' : '0');
-            log.Information(sb.ToString());
-
-            // v0.7.447: also dump the RAW discovery-table bytes for this map, resolved by DiscoveryIndex +
-            // DiscoveryArrayByte from the Map sheet. This confirms our indexing before any write: the raw
-            // bytes should agree with IsMapRegionDiscovered above (1 where discovered). Layout (from CS):
-            //   16-region table: base + 0x000, stride 0x10, DiscoveryIndex-indexed, 16 bytes of bool
-            //   32-region table: base + 0xA20, stride 0x20, DiscoveryIndex-indexed, 32 bytes of bool
-            var dr = ResolveDiscoveryTable(mapId, out var tablePtr, out int regionCount, out int discoveryIndex, out bool use16);
-            if (dr == DiscResolve.Ok)
-            {
-                var raw = new System.Text.StringBuilder();
-                for (int i = 0; i < regionCount; i++) raw.Append(((byte*)tablePtr)[i] != 0 ? '1' : '0');
-                log.Information("[HMSync] [MAPDIAG] RAW table (DiscoveryIndex=" + discoveryIndex + " use16=" + use16
-                    + " regions=" + regionCount + " @0x" + ((nint)tablePtr).ToString("X") + "): " + raw);
-            }
-            else
-            {
-                log.Information("[HMSync] [MAPDIAG] RAW table: " + DescribeDiscResolve(dr, discoveryIndex, use16) + ".");
-            }
-            chat.Print("[HMSync] [MAPDIAG] logged AgentMap + discovery state for map " + mapId + ". See the log. Run in a real zone AND in a private session to compare.");
-        }
-        catch (Exception ex)
-        {
-            log.Error("[HMSync] [MAPDIAG] failed: " + ex);
-            chat.Print("[HMSync] [MAPDIAG] error - see log.");
-        }
-    }
-
-    // Result of ResolveDiscoveryTable. Was a bool, which collapsed five distinct exits into one caller message
-    // ("DiscoveryIndex -1") - misleading when the real cause is a STALE BUILD (the game's discovery array grew
-    // past our measured bound after a patch). IndexOutOfRange is the case worth naming: reveal would otherwise
-    // write nowhere and the fog would silently stay. See DescribeDiscResolve + docs/mapdiscovery-remeasure.md.
-    private enum DiscResolve
-    {
-        Ok,              // resolved: tablePtr / regionCount / discoveryIndex / use16 are valid
-        ManagerNull,     // MapDiscoveryManager isn't live yet
-        SheetNull,       // the Map sheet is unavailable
-        RowMissing,      // mapId isn't in the Map sheet
-        NoTable,         // DiscoveryIndex == -1: this map legitimately has no fog table
-        IndexOutOfRange, // DiscoveryIndex >= this build's measured array bound: STALE BUILD, re-measure
-    }
-
-    // MapDiscoveryManager array bounds, MEASURED from ffxiv_dx11.exe (recipe: docs/mapdiscovery-remeasure.md).
-    // These are NOT taken from FFXIVClientStructs: as of 7.55 CS still declares Size 0x1024 / FixedSizeArray48,
-    // stale for the current game. Ground truth is the disassembly of MapDiscoveryManager.IsRegionDiscovered.
-    //   _mapsWithUpTo16Regions @0x000, stride 0x10, each = 16 bool
-    //   _mapsWithUpTo32Regions @0xA20, stride 0x20, each = 32 bool
-    private const int Disc16Base = 0x000;
-    private const int Disc16Stride = 0x10;
-    private const int Disc16Count = 162;    // 0xA2 (mov eax, imm32) in 7.55; the Map sheet's max 16-region DiscoveryIndex is 159
-    private const int Disc32Base = 0xA20;   // 0x51 * 0x20
-    private const int Disc32Stride = 0x20;
-    private const int Disc32Count = 49;     // 0x31 (cmp dx, imm8) in 7.55; was 48 - The North Horn (map 1346) uses DiscoveryIndex 48, the 49th slot
-
-    // v0.7.447: resolve the raw discovery-table pointer + region count for a map, from the Map sheet's
-    // DiscoveryIndex (which row in the table) and DiscoveryArrayByte (16- vs 32-region table). Raw byte access
-    // (not the generated FixedSizeArray accessor) per the "prefer offset reads for unproven bindings" rule - the
-    // offsets are measured and stable. Returns a DiscResolve describing success or the specific failure class.
-    private unsafe DiscResolve ResolveDiscoveryTable(uint mapId, out void* tablePtr, out int regionCount, out int discoveryIndex, out bool use16)
-    {
-        tablePtr = null; regionCount = 0; discoveryIndex = -1; use16 = true;
-        var disc = FFXIVClientStructs.FFXIV.Client.Game.MapDiscoveryManager.Instance();
-        if (disc == null) return DiscResolve.ManagerNull;
-        var mapSheet = dataManager.GetExcelSheet<Lumina.Excel.Sheets.Map>();
-        if (mapSheet == null) return DiscResolve.SheetNull;
-        var row = mapSheet.GetRowOrDefault(mapId);
-        if (row == null) return DiscResolve.RowMissing;
-        discoveryIndex = row.Value.DiscoveryIndex;
-        if (discoveryIndex < 0) return DiscResolve.NoTable;   // map legitimately has no discovery table
-        use16 = row.Value.DiscoveryArrayByte;
-        byte* baseP = (byte*)disc;
-        if (use16)
-        {
-            if (discoveryIndex >= Disc16Count) return DiscResolve.IndexOutOfRange;
-            tablePtr = baseP + Disc16Base + (discoveryIndex * Disc16Stride);
-            regionCount = 16;
-        }
-        else
-        {
-            if (discoveryIndex >= Disc32Count) return DiscResolve.IndexOutOfRange;
-            tablePtr = baseP + Disc32Base + (discoveryIndex * Disc32Stride);
-            regionCount = 32;
-        }
-        return DiscResolve.Ok;
-    }
-
-    // Human-readable reason for a non-Ok ResolveDiscoveryTable result, for a log/chat line. IndexOutOfRange is the
-    // load-bearing one: it means a game patch grew the discovery array past this build's measured bound, so a
-    // reveal write would land nowhere and the fog would silently persist - we say so and point at the fix.
-    private static string DescribeDiscResolve(DiscResolve r, int discoveryIndex, bool use16)
-    {
-        switch (r)
-        {
-            case DiscResolve.ManagerNull: return "the map-discovery manager isn't live yet";
-            case DiscResolve.SheetNull:   return "the Map sheet is unavailable";
-            case DiscResolve.RowMissing:  return "the map isn't in the Map sheet";
-            case DiscResolve.NoTable:     return "it has no discovery table (DiscoveryIndex -1)";
-            case DiscResolve.IndexOutOfRange:
-                return "it uses DiscoveryIndex " + discoveryIndex + ", but this build measured the "
-                    + (use16 ? "16" : "32") + "-region array as holding only " + (use16 ? Disc16Count : Disc32Count)
-                    + " entries - this build is stale for the current game version; re-measure MapDiscoveryManager (docs/mapdiscovery-remeasure.md)";
-            default: return "resolved";
-        }
-    }
-
-    // v0.7.447: snapshot of the current map's discovery table, captured by DoMapReveal so DoMapRestore
-    // (and, later, an automatic sanitise-on-exit) can write it back byte-for-byte. Null = nothing captured.
-    private byte[]? mapRevealSnapshot;
-    private uint mapRevealSnapshotMapId;
-
-    // v0.7.447: STEP-2 TEST. Snapshot the current map's raw discovery table, then set every region byte to
-    // 1 (discovered) and log before/after. You then eyeball whether the HUD map reveals. Undo with
-    // /hms maprestore. Research-mode gated (writes memory). The persistence question (does this survive a
-    // relog?) is answered by NOT restoring and relogging - see the test plan.
-    private unsafe void DoMapReveal()
-    {
-        if (!zoneLoad.ResearchMode)
-        {
-            chat.Print("[HMSync] /hms mapreveal is not available.");
-            return;
-        }
-        try
-        {
-            var agent = FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentMap.Instance();
-            if (agent == null) { chat.Print("[HMSync] [MAPREVEAL] AgentMap null."); return; }
-            uint mapId = agent->CurrentMapId;
-            var dr = ResolveDiscoveryTable(mapId, out var tablePtr, out int regionCount, out int discoveryIndex, out bool use16);
-            if (dr != DiscResolve.Ok)
-            {
-                chat.Print("[HMSync] [MAPREVEAL] map " + mapId + " not revealed: " + DescribeDiscResolve(dr, discoveryIndex, use16) + ".");
-                return;
-            }
-            // Snapshot BEFORE writing.
-            var snap = new byte[regionCount];
-            for (int i = 0; i < regionCount; i++) snap[i] = ((byte*)tablePtr)[i];
-            mapRevealSnapshot = snap;
-            mapRevealSnapshotMapId = mapId;
-
-            var before = new System.Text.StringBuilder();
-            for (int i = 0; i < regionCount; i++) before.Append(snap[i] != 0 ? '1' : '0');
-
-            // Reveal: set every region byte to 1.
-            for (int i = 0; i < regionCount; i++) ((byte*)tablePtr)[i] = 1;
-
-            var after = new System.Text.StringBuilder();
-            for (int i = 0; i < regionCount; i++) after.Append(((byte*)tablePtr)[i] != 0 ? '1' : '0');
-
-            // v0.7.479: post-write confirmation. We wrote through a pointer computed from measured constants; this asks
-            // the GAME (via its own mapId->slot resolution) whether a region we just set now reads as discovered. It
-            // prevents nothing and gates nothing - if the base offset ever drifts, reveal would write to the wrong slot
-            // and the fog would simply stay with no error, and this line is the difference between "wrong address" and
-            // "render didn't refresh" without an investigation.
-            // v0.7.480: probe region 1, not region 0. DiscoveryFlag bit 0 is clear on every one of the 501 discovery
-            // maps in the 7.55 sheet - region numbering starts at 1 (North Horn 0x1FFFFFFE, South Horn 0x7FFFFFFE), so
-            // slot 0 is dead space no map owns. It only reads back today because the write loop above is unconditional;
-            // if that ever masks to DiscoveryFlag, a region-0 probe would cry "UNDISCOVERED" on every successful reveal.
-            // Bit 1 is the lowest set region on every discovery map, so it is always written and always a valid slot.
-            const byte probeRegion = 1;
-            bool agrees = false;
-            try { var d = FFXIVClientStructs.FFXIV.Client.Game.MapDiscoveryManager.Instance(); if (d != null) agrees = d->IsMapRegionDiscovered(mapId, probeRegion); } catch { }
-            log.Information("[HMSync] [MAPREVEAL] game reads region " + probeRegion + " as "
-                + (agrees ? "discovered - address confirmed" : "UNDISCOVERED - our address may not be the game's slot"));
-
-            log.Information("[HMSync] [MAPREVEAL] map=" + mapId + " DiscoveryIndex=" + discoveryIndex + " use16=" + use16
-                + " regions=" + regionCount + " @0x" + ((nint)tablePtr).ToString("X"));
-            log.Information("[HMSync] [MAPREVEAL] before: " + before);
-            log.Information("[HMSync] [MAPREVEAL] after:  " + after);
-            chat.Print("[HMSync] [MAPREVEAL] set " + regionCount + " regions on map " + mapId
-                + ". Check the HUD map. /hms maprestore to undo. (Snapshot saved.)");
-        }
-        catch (Exception ex)
-        {
-            log.Error("[HMSync] [MAPREVEAL] failed: " + ex);
-            chat.Print("[HMSync] [MAPREVEAL] error - see log.");
-        }
-    }
-
-    // v0.7.447: STEP-2 TEST. Write the snapshot captured by DoMapReveal back to the same map's table,
-    // restoring the original fog state. Confirms the reveal→restore round trip is clean before we wire
-    // any automatic sanitise-on-exit.
-    private unsafe void DoMapRestore()
-    {
-        if (mapRevealSnapshot == null)
-        {
-            chat.Print("[HMSync] [MAPRESTORE] no snapshot - run /hms mapreveal first.");
-            return;
-        }
-        try
-        {
-            if (ResolveDiscoveryTable(mapRevealSnapshotMapId, out var tablePtr, out int regionCount, out _, out _) != DiscResolve.Ok)
-            {
-                chat.Print("[HMSync] [MAPRESTORE] could not resolve the table for the snapshotted map " + mapRevealSnapshotMapId + ".");
-                return;
-            }
-            int n = Math.Min(regionCount, mapRevealSnapshot.Length);
-            for (int i = 0; i < n; i++) ((byte*)tablePtr)[i] = mapRevealSnapshot[i];
-
-            var restored = new System.Text.StringBuilder();
-            for (int i = 0; i < regionCount; i++) restored.Append(((byte*)tablePtr)[i] != 0 ? '1' : '0');
-            log.Information("[HMSync] [MAPRESTORE] map=" + mapRevealSnapshotMapId + " restored: " + restored);
-            chat.Print("[HMSync] [MAPRESTORE] restored " + n + " regions on map " + mapRevealSnapshotMapId + ". Check the HUD map re-fogged.");
-            mapRevealSnapshot = null;
-        }
-        catch (Exception ex)
-        {
-            log.Error("[HMSync] [MAPRESTORE] failed: " + ex);
-            chat.Print("[HMSync] [MAPRESTORE] error - see log.");
-        }
-    }
-
-    // ============================================================================================
-    // v0.7.448: AUTOMATIC MAP REVEAL (session-scoped, with crash recovery).
-    //
-    // On an HMS map load we reveal that map's HUD fog, recording its ORIGINAL discovery bytes first.
-    // On session end (DoLeaveInternal - the stop/leave/crash-cleanup chokepoint) we write those originals
-    // back, so nothing artificial persists past the session. Because a hard game CRASH bypasses that
-    // chokepoint, the same original bytes are mirrored to a small JSON file on each reveal; on the next
-    // plugin load we replay any pending restores (deferred until MapDiscoveryManager is live), cleaning up
-    // a crashed session's leaked reveals.
-    //
-    // SAFETY: we snapshot-before-reveal and restore-to-SNAPSHOT, never restore-to-zero. A map the player
-    // genuinely explored either is never revealed by us (so untouched) or, if revealed, its snapshot
-    // already holds the real bits - so restore preserves genuine progress. First-snapshot-wins: re-revealing
-    // a map already recorded this session does NOT overwrite its original snapshot with revealed bytes.
-    // ============================================================================================
-
-    private readonly Dictionary<uint, byte[]> revealSnapshots = new();   // mapId -> original bytes, this session
-    private string MapRevealPendingPath => System.IO.Path.Combine(pluginInterface.ConfigDirectory.FullName, "map-reveal-pending.json");
-
-    // Reveal the given map (default: the current map), recording its original bytes first. Idempotent per
-    // map per session. Persists the pending record to disk so a crash can be recovered on next load.
-    private unsafe void AutoRevealMap(uint mapId)
-    {
-        try
-        {
-            if (mapId == 0) return;
-            var dr = ResolveDiscoveryTable(mapId, out var tablePtr, out int regionCount, out int discoveryIndex, out bool use16);
-            if (dr != DiscResolve.Ok)
-            {
-                // The stale-build case (the game's discovery array outgrew our measured bound) is the one worth
-                // shouting about: auto-reveal would otherwise fail silently and the fog would just stay. Everything
-                // else (no table / manager not live yet) is an ordinary "nothing to do".
-                if (dr == DiscResolve.IndexOutOfRange)
-                    log.Warning("[HMSync] [MAPREVEAL] auto-reveal SKIPPED for map " + mapId + ": " + DescribeDiscResolve(dr, discoveryIndex, use16));
-                return;
-            }
-
-            // First-snapshot-wins: only record the original if we haven't already touched this map.
-            if (!revealSnapshots.ContainsKey(mapId))
-            {
-                var snap = new byte[regionCount];
-                bool anyUnrevealed = false;
-                for (int i = 0; i < regionCount; i++) { snap[i] = ((byte*)tablePtr)[i]; if (snap[i] == 0) anyUnrevealed = true; }
-                // If the map is already fully discovered, there's nothing to reveal and nothing to clean up
-                // later - skip recording it so we don't carry no-op entries (and never risk a needless write).
-                if (!anyUnrevealed) return;
-                revealSnapshots[mapId] = snap;
-                PersistPendingReveals();
-            }
-
-            // Reveal: set every region byte to 1.
-            for (int i = 0; i < regionCount; i++) ((byte*)tablePtr)[i] = 1;
-            if (zoneLoad.ResearchMode) log.Information("[HMSync] [MAPREVEAL] auto-revealed map " + mapId + " (" + regionCount + " regions).");
-        }
-        catch (Exception ex) { log.Warning("[HMSync] [MAPREVEAL] auto-reveal failed for map " + mapId + ": " + ex.Message); }
-    }
-
-    // Session-end sanitise: restore every revealed map to its recorded original bytes, clear the record,
-    // and delete the disk file. Called from DoLeaveInternal (stop/leave). Safe to call with nothing pending.
-    private unsafe void SanitiseRevealedMaps()
-    {
-        if (revealSnapshots.Count == 0) { DeletePendingFile(); return; }
-        int restored = 0;
-        foreach (var kv in revealSnapshots)
-        {
-            try
-            {
-                if (ResolveDiscoveryTable(kv.Key, out var tablePtr, out int regionCount, out _, out _) != DiscResolve.Ok) continue;
-                int n = Math.Min(regionCount, kv.Value.Length);
-                for (int i = 0; i < n; i++) ((byte*)tablePtr)[i] = kv.Value[i];
-                restored++;
-            }
-            catch (Exception ex) { log.Warning("[HMSync] [MAPREVEAL] sanitise failed for map " + kv.Key + ": " + ex.Message); }
-        }
-        if (zoneLoad.ResearchMode) log.Information("[HMSync] [MAPREVEAL] sanitised " + restored + " revealed map(s) on session end.");
-        revealSnapshots.Clear();
-        DeletePendingFile();
-    }
-
-    // Write the current pending records to disk (map id -> original bytes, base64). Overwrites. Called on
-    // each new reveal so a crash always has an up-to-date record to recover from.
-    private void PersistPendingReveals()
-    {
-        try
-        {
-            var payload = new Dictionary<string, string>();
-            foreach (var kv in revealSnapshots)
-                payload[kv.Key.ToString()] = Convert.ToBase64String(kv.Value);
-            var json = System.Text.Json.JsonSerializer.Serialize(payload);
-            System.IO.File.WriteAllText(MapRevealPendingPath, json);
-        }
-        catch (Exception ex) { log.Warning("[HMSync] [MAPREVEAL] failed to persist pending reveals: " + ex.Message); }
-    }
-
-    private void DeletePendingFile()
-    {
-        try { if (System.IO.File.Exists(MapRevealPendingPath)) System.IO.File.Delete(MapRevealPendingPath); }
-        catch (Exception ex) { log.Warning("[HMSync] [MAPREVEAL] failed to delete pending file: " + ex.Message); }
-    }
-
-    // Crash recovery: if a pending file exists at load, a prior session crashed with reveals still applied.
-    // Read it and restore each recorded map to its original bytes, then delete the file. DEFERRED until the
-    // discovery manager is live (a load-time write could race the save load or hit an uninitialised struct),
-    // via a short framework poll. No-op if the file is absent.
-    private void ArmRevealCrashRecovery()
-    {
-        try
-        {
-            if (!System.IO.File.Exists(MapRevealPendingPath)) return;
-        }
-        catch { return; }
-
-        int ticks = 0;
-        void Poll(IFramework fw)
-        {
-            ticks++;
-            bool done = false;
-            try
-            {
-                unsafe
-                {
-                    var disc = FFXIVClientStructs.FFXIV.Client.Game.MapDiscoveryManager.Instance();
-                    if (disc != null)
-                    {
-                        RecoverPendingReveals();
-                        done = true;
-                    }
-                }
-            }
-            catch (Exception ex) { log.Warning("[HMSync] [MAPREVEAL] crash-recovery poll error: " + ex.Message); done = true; }
-
-            if (done || ticks > 600)   // give up after ~10s; the file stays for the next attempt if we never settled
-            {
-                framework.Update -= Poll;
-                if (!done) log.Warning("[HMSync] [MAPREVEAL] crash-recovery timed out waiting for the discovery manager.");
-            }
-        }
-        framework.Update += Poll;
-    }
-
-    private unsafe void RecoverPendingReveals()
-    {
-        int restored = 0;
-        try
-        {
-            var json = System.IO.File.ReadAllText(MapRevealPendingPath);
-            var payload = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(json);
-            if (payload != null)
-            {
-                foreach (var kv in payload)
-                {
-                    if (!uint.TryParse(kv.Key, out var mapId)) continue;
-                    byte[] orig;
-                    try { orig = Convert.FromBase64String(kv.Value); } catch { continue; }
-                    if (ResolveDiscoveryTable(mapId, out var tablePtr, out int regionCount, out _, out _) != DiscResolve.Ok) continue;
-                    int n = Math.Min(regionCount, orig.Length);
-                    for (int i = 0; i < n; i++) ((byte*)tablePtr)[i] = orig[i];
-                    restored++;
-                }
-            }
-            log.Information("[HMSync] [MAPREVEAL] crash recovery: restored " + restored + " map(s) from a prior session.");
-        }
-        catch (Exception ex) { log.Warning("[HMSync] [MAPREVEAL] crash recovery read failed: " + ex.Message); }
-        DeletePendingFile();
-    }
-
-    private void DoPktCap(string? arg)
-    {
-        if (packetFilter.CaptureInbound)
-        {
-            packetFilter.CaptureInbound = false;
-            packetFilter.CaptureOpcodes = null;
-            packetFilter.DisableCaptureOnly();
-            chat.Print("[HMSync] Packet capture OFF.");
-            return;
-        }
-        if (!string.IsNullOrWhiteSpace(arg))
-        {
-            var set = new HashSet<ushort>();
-            foreach (var part in arg.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                if (ushort.TryParse(part, out var op)) set.Add(op);
-            packetFilter.CaptureOpcodes = set.Count > 0 ? set : null;
-            chat.Print("[HMSync] Packet capture ON (opcodes: " + (set.Count > 0 ? string.Join(",", set) : "ALL") + "). Check the log.");
-        }
-        else
-        {
-            packetFilter.CaptureOpcodes = null;
-            chat.Print("[HMSync] Packet capture ON (ALL inbound - firehose; use in an inn). Check the log.");
-        }
-        packetFilter.CaptureInbound = true;
-        packetFilter.EnableCaptureOnly();   // enable the receive hook for capture if the full filter isn't already running
-    }
-
     private void DoStatus()
     {
-        chat.Print("[HMSync] === Status ===");
-        chat.Print("[HMSync] Connected: " + relay.IsConnected);
-        chat.Print("[HMSync] Room: " + (relay.RoomId.Length > 0 ? relay.RoomId : "none"));
-        chat.Print("[HMSync] Host: " + relay.IsHost);
-        chat.Print("[HMSync] Packet filter: " + (packetFilter.IsActive ? "ON" : "OFF"));
-        chat.Print("[HMSync] Noclip: " + (noclip.IsActive ? "ON" : "OFF"));
+        chat.Print("[HMSync] === 状态 ===");
+        chat.Print("[HMSync] 中继连接：" + (relay.IsConnected ? "已连接" : "未连接"));
+        chat.Print("[HMSync] 房间：" + (relay.RoomId.Length > 0 ? relay.RoomId : "无"));
+        chat.Print("[HMSync] 房主：" + (relay.IsHost ? "是" : "否"));
+        chat.Print("[HMSync] 封包过滤：" + (packetFilter.IsActive ? "开" : "关"));
+        chat.Print("[HMSync] 飞行：" + (noclip.FlightActive ? "开" : "关") + "　穿墙：" + (noclip.NoclipActive ? "开" : "关"));
         // NB-37: name/id-tag a loaded cutscene by ITS stage (Doma castle finale / e3e4), not the donor territory it swapped
         // into — uniform with the Zone: header and the "Loading …" notice. Plain zone loads keep territory name + id.
         string statusZone;
@@ -3973,81 +2116,8 @@ public sealed class HMSyncPlugin : IDalamudPlugin
                 + " (" + StageTagFromBg(zoneLoad.ActiveStageBg) + ")";
         else
             statusZone = zoneLoad.GetZoneName(zoneLoad.CurrentLoadedZone) + " (" + zoneLoad.CurrentLoadedZone + ")";
-        chat.Print("[HMSync] Zone: " + statusZone);
-        chat.Print("[HMSync] Peers: " + stateApply.Peers.Count);
-    }
-
-    // S205: print the local player's exact world position (entity space) + territory ID. The in-game
-    // ── S326m: spawn management (UI-facing) ──────────────────────────────────────────────────────────────────────
-    // Read the local player's live position + facing as a compact string (for the Room-options "Here" button). Uses
-    // the same authoritative native GameObject.Position as /hms here. Returns null if no player.
-    private unsafe string? ReadHereCoords()
-    {
-        var player = objectTable.LocalPlayer;
-        if (player == null) return null;
-        var go = (FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)player.Address;
-        var p = go->Position;
-        return "X " + p.X.ToString("F1") + "   Y " + p.Y.ToString("F1") + "   Z " + p.Z.ToString("F1") +
-               "   (facing " + player.Rotation.ToString("F2") + ")";
-    }
-
-    // Raw live player position for the teleport fields (same native GameObject.Position as /hms here). Null if none.
-    private unsafe System.Numerics.Vector3? ReadLivePosition()
-    {
-        var player = objectTable.LocalPlayer;
-        if (player == null) return null;
-        var go = (FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)player.Address;
-        var p = go->Position;
-        return new System.Numerics.Vector3(p.X, p.Y, p.Z);
-    }
-
-    // Teleport the local player to an XYZ target (the Show-coordinates Teleport button). Same SetPosition write the
-    // spawn/noclip paths use; only invoked from a loaded-zone context (the UI gates it there).
-    // facing 非空时同时设置朝向，并在传送保持期间一并保持（拍照收藏的机位还原）。
-    private unsafe void DoTeleport(System.Numerics.Vector3 pos, float? facing = null)
-    {
-        var player = objectTable.LocalPlayer;
-        if (player == null) return;
-        var go = (FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)player.Address;
-        go->SetPosition(pos.X, pos.Y, pos.Z);          // immediate...
-        noclip.Reanchor(pos);                          // free flight continues from the new spot
-        if (facing.HasValue && float.IsFinite(facing.Value)) go->SetRotation(facing.Value);
-        teleportHoldTarget = pos; teleportHoldFrames = 12;   // ...and hold, so the engine doesn't re-ground/revert it
-        teleportHoldRotation = facing.HasValue && float.IsFinite(facing.Value) ? facing : null;
-    }
-
-    // Spawn point for a session map, used by the load path and by 「回到出生点」 so both agree. Order of preference:
-    //   swap stage : user-captured-for-this-bg → baked curated stage spawn → dressing spawn → ResolveSpawnPoint(donor)
-    //   plain load : dressing spawn → user-captured-for-territory → ResolveSpawnPoint(territoryId)
-    // dressingRow is the dressing that applies: the ARMED row while loading, the ACTIVE row once the map is up (the
-    // armed row is consumed when the zone changes). The user spawn stores facing at [3].
-    private System.Numerics.Vector3 ResolveSessionSpawn(uint territoryId, string? stageBg, uint dressingRow, out float? facing)
-    {
-        facing = null;
-        if (stageBg != null)
-        {
-            if (config.UserStageSpawns.TryGetValue(stageBg, out var uss) && uss.Length >= 3)
-            {
-                if (uss.Length >= 4) facing = uss[3];
-                return new System.Numerics.Vector3(uss[0], uss[1], uss[2]);
-            }
-            if (cutscene.TryGetCuratedStageSpawn(stageBg, out var curatedStage, out var curatedFacing, dressingRow))
-            {
-                facing = curatedFacing;
-                return curatedStage;
-            }
-            if (dressing.TryGetSpawn(dressingRow, out var stageDressingSpawn))
-                return stageDressingSpawn;   // b263: a dressed swap stage with no calibrated spawn arrives at its props
-            return zoneLoad.ResolveSpawnPoint(territoryId);
-        }
-        if (dressing.TryGetSpawn(dressingRow, out var dressingSpawn))
-            return dressingSpawn;   // b262: a dressing on a big field map (Black Rose over Mor Dhona) arrives at its scene, not the map's default
-        if (config.UserSpawns.TryGetValue(territoryId, out var us) && us.Length >= 3)
-        {
-            if (us.Length >= 4) facing = us[3];
-            return new System.Numerics.Vector3(us[0], us[1], us[2]);
-        }
-        return zoneLoad.ResolveSpawnPoint(territoryId);
+        chat.Print("[HMSync] 地图：" + statusZone);
+        chat.Print("[HMSync] 成员数：" + stateApply.Peers.Count);
     }
 
     // 已在某张 8.0 地图（或正在加载它）时再点同一张：同一舞台路径重跑 CreateScene 会在原生场景重建中访问已释放的对象而崩溃
@@ -4063,352 +2133,10 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         }
         if (!zoneLoad.IsZoneLoaded) return false;
         chat.Print("[HMSync] 已在该地图中，不重新加载场景，改为回到出生点。");
-        ReturnToSpawn();
+        movement.ReturnToSpawn();
         return true;
     }
 
-    // 「回到出生点」/ `/hms spawn`: teleport to where this map would put you on a fresh load (custom spawn if set,
-    // otherwise the default), with its facing. Goes through DoTeleport, so free flight continues from there.
-    private void ReturnToSpawn()
-    {
-        if (!zoneLoad.IsZoneLoaded || zoneLoad.IsTransitioning)
-        {
-            chat.Print("[HMSync] 加载地图后才能回到出生点。");
-            return;
-        }
-        var spawn = ResolveSessionSpawn(zoneLoad.CurrentLoadedZone, zoneLoad.ActiveStageBg, dressing.ActiveRow, out var facing);
-        DoTeleport(spawn, facing);
-        chat.Print("[HMSync] 已回到出生点。");
-    }
-
-    // Teleport the local player N units along their current facing (the "Teleport forward" button). Reads the live
-    // rotation (yaw, radians) and current position, then offsets along the FFXIV forward vector (sin(r), 0, cos(r)) -
-    // r=0 faces +Z (south), the game's convention. Y (elevation) is preserved, so this slides along the ground plane.
-    // Reuses DoTeleport's SetPosition + hold so the engine doesn't re-ground/revert the jump.
-    private unsafe void DoTeleportForward(float units)
-    {
-        var player = objectTable.LocalPlayer;
-        if (player == null) return;
-        var go = (FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)player.Address;
-        var p = go->Position;
-        float r = player.Rotation;
-        var target = new System.Numerics.Vector3(
-            p.X + (float)System.Math.Sin(r) * units,
-            p.Y,
-            p.Z + (float)System.Math.Cos(r) * units);
-        DoTeleport(target);
-    }
-
-    private unsafe void ApplyTeleportHold()
-    {
-        var player = objectTable.LocalPlayer;
-        if (player == null) { teleportHoldFrames = 0; return; }
-        var go = (FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)player.Address;
-        var t = teleportHoldTarget!.Value;
-        go->SetPosition(t.X, t.Y, t.Z);
-        if (teleportHoldRotation.HasValue) go->SetRotation(teleportHoldRotation.Value);
-    }
-
-    // Capture the local player's current position as the user spawn for a territory (persisted). Territory 0 = the
-    // currently-loaded zone. Returns true if captured.
-    private unsafe bool CaptureSpawn(uint territoryId)
-    {
-        var player = objectTable.LocalPlayer;
-        if (player == null) { chat.Print("[HMSync] Capture spawn: no local player."); return false; }
-        var go = (FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)player.Address;
-        var p = go->Position;
-
-        // v0.7.227: if we're standing in a SWAP cutscene stage, key the capture by its bg path (unique) - NOT by the
-        // donor territoryId, which is shared across co-donor stages and would leak this spawn to all of them (the bug).
-        var stageBg = zoneLoad.ActiveStageBg;
-        if (stageBg != null)
-        {
-            config.UserStageSpawns[stageBg] = new[] { p.X, p.Y, p.Z, player.Rotation };
-            config.Save();
-            chat.Print("[HMSync] Spawn captured for stage " + stageBg + " at X=" + p.X.ToString("F1") +
-                " Y=" + p.Y.ToString("F1") + " Z=" + p.Z.ToString("F1") + ".");
-            return true;
-        }
-
-        if (territoryId == 0) territoryId = zoneLoad.IsZoneLoaded ? zoneLoad.CurrentLoadedZone : 0;
-        if (territoryId == 0) { chat.Print("[HMSync] Capture spawn: no territory (load a map or select one)."); return false; }
-        config.UserSpawns[territoryId] = new[] { p.X, p.Y, p.Z, player.Rotation };
-        config.Save();
-        chat.Print("[HMSync] Spawn captured for territory " + territoryId + " at X=" + p.X.ToString("F1") +
-            " Y=" + p.Y.ToString("F1") + " Z=" + p.Z.ToString("F1") + ".");
-        return true;
-    }
-
-    // Clear the user spawn for a territory (revert to curated/LGB resolution). Territory 0 = currently-loaded.
-    private void RevertSpawn(uint territoryId)
-    {
-        // v0.7.227: swap-stage capture clears by bg (parallels CaptureSpawn's bg keying).
-        var stageBg = zoneLoad.ActiveStageBg;
-        if (stageBg != null)
-        {
-            if (config.UserStageSpawns.Remove(stageBg))
-            {
-                config.Save();
-                chat.Print("[HMSync] Spawn override cleared for stage " + stageBg + " (using curated/default spawn).");
-            }
-            else chat.Print("[HMSync] No spawn override to clear for this stage.");
-            return;
-        }
-        if (territoryId == 0) territoryId = zoneLoad.IsZoneLoaded ? zoneLoad.CurrentLoadedZone : 0;
-        if (territoryId != 0 && config.UserSpawns.Remove(territoryId))
-        {
-            config.Save();
-            chat.Print("[HMSync] Spawn override cleared for territory " + territoryId + " (using default spawn).");
-        }
-        else chat.Print("[HMSync] No spawn override to clear for that territory.");
-    }
-
-    // map only shows XY display coords; spawns need the full XYZ vector for SetPosition. Use this to
-    // capture verified spawn points (stand where you want the spawn, /hms here, record the vector).
-    private unsafe void DoPrintHere()
-    {
-        var player = objectTable.LocalPlayer;
-        if (player == null) { chat.Print("[HMSync] /hms here: no local player."); return; }
-        var terr = zoneLoad.IsZoneLoaded ? zoneLoad.CurrentLoadedZone : 0;
-
-        // Read THREE sources to diagnose the (0,0,0) wrapper result:
-        //  - Dalamud wrapper (player.Position) - what /hms here used before; can read stale/zero
-        //  - native GameObject.Position @0xB0 - the authoritative live position
-        //  - native GameObject.DefaultPosition @0x10 - the game's assigned spawn for this territory
-        var wrap = player.Position;
-        var go = (FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)player.Address;
-        var nat = go->Position;
-        var def = go->DefaultPosition;
-
-        chat.Print("[HMSync] === here ===");
-        chat.Print("[HMSync] Territory: " + terr +
-            (terr != 0 ? " (" + zoneLoad.GetZoneName(terr) + ")" : ""));
-        chat.Print("[HMSync] Native Pos:   X=" + nat.X.ToString("F4") +
-            " Y=" + nat.Y.ToString("F4") + " Z=" + nat.Z.ToString("F4"));
-        chat.Print("[HMSync] DefaultPos:   X=" + def.X.ToString("F4") +
-            " Y=" + def.Y.ToString("F4") + " Z=" + def.Z.ToString("F4"));
-        chat.Print("[HMSync] Wrapper Pos:  X=" + wrap.X.ToString("F4") +
-            " Y=" + wrap.Y.ToString("F4") + " Z=" + wrap.Z.ToString("F4"));
-        chat.Print("[HMSync] Facing (yaw): " + player.Rotation.ToString("F4"));
-        log.Information("[HMSync] /hms here - terr=" + terr +
-            " NATIVE X=" + nat.X.ToString("R") + " Y=" + nat.Y.ToString("R") + " Z=" + nat.Z.ToString("R") +
-            " | DEFAULT X=" + def.X.ToString("R") + " Y=" + def.Y.ToString("R") + " Z=" + def.Z.ToString("R") +
-            " | WRAPPER X=" + wrap.X.ToString("R") + " Y=" + wrap.Y.ToString("R") + " Z=" + wrap.Z.ToString("R"));
-    }
-
-    // ── Cosmetic toggles (client-side, bypass packet filter) ──
-
-    private unsafe void DoToggleDisplayArms()
-    {
-        var player = objectTable.LocalPlayer;
-        if (player == null) return;
-        var character = (FFXIVClientStructs.FFXIV.Client.Game.Character.Character*)player.Address;
-
-        // S248: when Glamourer is authoritative, flip from ITS current state (so the click always
-        // matches the badge - no HMS-tracked bool to desync). WeaponState is VISIBILITY (true=shown).
-        if (glamourer.Available && glamourer.TryGetMeta(0, out var curWpnVis, out _, out _))
-        {
-            glamourer.SetMeta(0, MetaFlag.WeaponState, !curWpnVis);
-            weaponHidden = curWpnVis; // keep the fallback bool in step for if Glamourer drops later
-            chat.Print("[HMSync] Weapons " + (curWpnVis ? "hidden" : "shown") + " when sheathed.");
-        }
-        else
-        {
-            // Fallback: no Glamourer - flip OUR tracked intent and write DrawData.
-            weaponHidden = !weaponHidden;
-            character->DrawData.HideWeapons(weaponHidden);
-            chat.Print("[HMSync] Weapons " + (weaponHidden ? "hidden" : "shown") + " when sheathed.");
-        }
-        glamourerBadgesDirty = true;
-    }
-
-    private unsafe void DoToggleDisplayHead()
-    {
-        var player = objectTable.LocalPlayer;
-        if (player == null) return;
-        var character = (FFXIVClientStructs.FFXIV.Client.Game.Character.Character*)player.Address;
-
-        // S248: flip from Glamourer's current state when authoritative (HatState = visibility).
-        if (glamourer.Available && glamourer.TryGetMeta(0, out _, out var curHatVis, out _))
-        {
-            glamourer.SetMeta(0, MetaFlag.HatState, !curHatVis);
-            headgearHidden = curHatVis;
-            chat.Print("[HMSync] Headgear " + (curHatVis ? "hidden" : "shown") + ".");
-        }
-        else
-        {
-            // Fallback: method ONLY - HideHeadgear owns the bit; pre-setting no-ops the redraw (S245).
-            headgearHidden = !headgearHidden;
-            character->DrawData.HideHeadgear(0, headgearHidden);
-            chat.Print("[HMSync] Headgear " + (headgearHidden ? "hidden" : "shown") + ".");
-        }
-        glamourerBadgesDirty = true;
-    }
-
-    // [FACECAMDUMP] byte-diff the LookAt region to see EXACTLY what /facecamera changes on the self-actor.
-    // First call: capture BEFORE. Toggle /facecamera on. Second call: capture AFTER + log every changed byte.
-    // Ends the guessing about which field/offset is the real switch. LookAt @ Character+0xD80, region 0xB80..0x1980.
-    private byte[]? faceCamDumpBefore;
-    private unsafe void DoFaceCamDump()
-    {
-        var player = objectTable.LocalPlayer;
-        if (player == null) { chat.Print("[HMSync] no player"); return; }
-        byte* baseP = (byte*)player.Address;
-        const int start = 0xB80, end = 0x1980;   // covers container header, controller, _params, CameraVector, flag
-        int len = end - start;
-        var snap = new byte[len];
-        for (int i = 0; i < len; i++) snap[i] = baseP[start + i];
-
-        if (faceCamDumpBefore == null)
-        {
-            faceCamDumpBefore = snap;
-            chat.Print("[HMSync] facecamdump: BEFORE captured. Now toggle /facecamera ON, then run /hms facecamdump again.");
-            return;
-        }
-
-        // diff
-        int changes = 0;
-        var sb = new System.Text.StringBuilder();
-        for (int i = 0; i < len; i++)
-        {
-            if (faceCamDumpBefore[i] != snap[i])
-            {
-                changes++;
-                int off = start + i;
-                sb.Append("  char+0x" + off.ToString("X") + " (LookAt+0x" + (off - 0xD80).ToString("X") + "): " +
-                    faceCamDumpBefore[i].ToString("X2") + " -> " + snap[i].ToString("X2") + "\n");
-            }
-        }
-        log.Information("[HMSync] [FACECAMDUMP] " + changes + " bytes changed:\n" + sb.ToString());
-        chat.Print("[HMSync] facecamdump: " + changes + " changed bytes logged. (run again to reset BEFORE)");
-        faceCamDumpBefore = null;   // reset for next round
-    }
-
-    private unsafe void DoToggleVisor()
-    {
-        var player = objectTable.LocalPlayer;
-        if (player == null) return;
-        var character = (FFXIVClientStructs.FFXIV.Client.Game.Character.Character*)player.Address;
-
-        // S248: flip from Glamourer's current state when authoritative (VisorState = toggled sense).
-        if (glamourer.Available && glamourer.TryGetMeta(0, out _, out _, out var curVisor))
-        {
-            glamourer.SetMeta(0, MetaFlag.VisorState, !curVisor);
-            visorToggled = !curVisor;
-            chat.Print("[HMSync] Visor " + (!curVisor ? "on" : "off") + ".");
-        }
-        else
-        {
-            // Fallback: native SetVisor + bit.
-            visorToggled = !visorToggled;
-            character->DrawData.SetVisor(visorToggled);
-            character->DrawData.IsVisorToggled = visorToggled;
-            chat.Print("[HMSync] Visor " + (visorToggled ? "on" : "off") + ".");
-        }
-        glamourerBadgesDirty = true;
-    }
-
-    // /hms emote <id|name> - play an emote on the local player and sync it to peers.
-    //   • Usable now → AgentEmote.ExecuteEmote - the same agent the in-game emote menu drives, so it owns
-    //     the full lifecycle (stance, loop mode, movement-cancel) AND natively cancels whatever was already
-    //     playing. The resulting state is read by LocalStateDetector → the existing capture→
-    //     ApplyEmoteFromSheet pipeline syncs it. (S322a–e tried the lower-level EmoteManager.ExecuteEmote +
-    //     a manual mode-clear; the agent path is what finally makes emote→emote transitions clean.)
-    //   • Locked / gated (the RP point - unowned or item-gated emotes the agent won't play) → bypass by
-    //     driving the emote's ActionTimeline / mode directly (the SAME mechanism the peer side uses on
-    //     puppets), first cancelling any active loop so it doesn't dominate the forced animation.
-    // Either path is client-side only (no server roundtrip - correct, peers are in other instances).
-    // Validated against the Emote sheet first (a bad ID must never reach the game).
-    private unsafe void DoEmote(string? arg)
-    {
-        if (string.IsNullOrWhiteSpace(arg))
-        {
-            chat.Print("[HMSync] Usage: /hms emote <id|name|stop>  (e.g. /hms emote 21, /hms emote dance, /hms emote stop). Plays it on you (and syncs to peers in a session). Locked emotes only play inside a session.");
-            return;
-        }
-
-        // S322: stop/cancel the current emote → idle (and sync the stop to peers). Mirrors the mount Dismount
-        // and minion Dismiss. Checked before the sheet lookup so it never collides with an emote name.
-        var trimmed = arg.Trim();
-        if (trimmed.Equals("stop", StringComparison.OrdinalIgnoreCase)
-            || trimmed.Equals("cancel", StringComparison.OrdinalIgnoreCase)
-            || trimmed.Equals("off", StringComparison.OrdinalIgnoreCase))
-        {
-            StopEmoteSelf();
-            return;
-        }
-
-        var sheet = dataManager.GetExcelSheet<Lumina.Excel.Sheets.Emote>();
-        if (sheet == null) { chat.Print("[HMSync] Emote sheet unavailable."); return; }
-
-        var q = arg.Trim();
-        bool numeric = ushort.TryParse(q, out var parsed);
-        ushort emoteId = 0, introTl = 0, loopTl = 0;
-        string label = q;
-
-        // Resolve by ID or exact name, capturing the intro (AT[1]) + loop (AT[0]) timelines for the bypass.
-        foreach (var row in sheet)
-        {
-            if (row.RowId == 0 || row.RowId > ushort.MaxValue) continue;
-            bool match = numeric
-                ? row.RowId == parsed
-                : string.Equals(row.Name.ToString(), q, StringComparison.OrdinalIgnoreCase);
-            if (match)
-            {
-                emoteId = (ushort)row.RowId;
-                introTl = (ushort)row.ActionTimeline[1].RowId;
-                loopTl = (ushort)row.ActionTimeline[0].RowId;
-                if (!numeric) label = row.Name.ToString();
-                break;
-            }
-        }
-        if (emoteId == 0 && !numeric) // contains-fallback (e.g. "battle" → "Battle Stance")
-        {
-            foreach (var row in sheet)
-            {
-                if (row.RowId == 0 || row.RowId > ushort.MaxValue) continue;
-                var nm = row.Name.ToString();
-                if (!string.IsNullOrEmpty(nm) && nm.Contains(q, StringComparison.OrdinalIgnoreCase))
-                {
-                    emoteId = (ushort)row.RowId;
-                    introTl = (ushort)row.ActionTimeline[1].RowId;
-                    loopTl = (ushort)row.ActionTimeline[0].RowId;
-                    label = nm;
-                    break;
-                }
-            }
-        }
-        if (emoteId == 0)
-        { chat.Print("[HMSync] No emote " + (numeric ? "with ID " + q : "matching \"" + q + "\"") + "."); return; }
-        if (numeric) label = "#" + emoteId;
-
-        // S322: locked emotes only play INSIDE a session, where peers actually see them. Outside one, forcing
-        // a locked emote would just fool the local player into thinking they'd unlocked it (HaselDebug-style
-        // gating). Unlocked emotes play normally anywhere. The Emotes tab greys locked rows out of session to
-        // match; this guard also covers the typed command.
-        if (!CanUseEmoteSafe(emoteId) && !relay.IsSessionActive)
-        {
-            chat.Print("[HMSync] \"" + label + "\" isn't unlocked. Locked emotes only play inside an HMS session.");
-            return;
-        }
-
-        config.PushRecentEmote(emoteId);
-        PlayResolvedEmote(emoteId, introTl, loopTl, label);
-    }
-
-    // S322: does the local player have this emote unlocked? UI uses this (via the CanUseEmote hook) to grey
-    // locked rows; DoEmote uses it to gate forcing outside a session. Mirrors HaselDebug's CanUseEmote check.
-    private unsafe bool CanUseEmoteSafe(ushort emoteId)
-    {
-        var agent = FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentEmote.Instance();
-        return agent != null && agent->CanUseEmote(emoteId);
-    }
-
-    // S322: cancel the current emote on the local player → idle, letting the change sync to peers. This is the
-    // breaker block from PlayResolvedEmote in isolation: clear the emote owner so the game stops re-stamping a
-    // loop, force Mode=Normal (the field the detector reads), release the base override. The detector then sees
-    // Normal + idle and broadcasts a standup (emoteId=0) so peers drop the emote too. Idempotent when already
-    // idle. Mirrors the mount line's Dismount and the minion Dismiss.
     // ── v0.7.415: clear the local posture at session engage. QUIETLY. ─────────────────────────────
     //
     // v0.7.413/414 played the get-up timeline (644/655) to make the transition observable to the
@@ -4561,454 +2289,6 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         }
     }
 
-    private unsafe void StopEmoteSelf()
-    {
-        var player = objectTable.LocalPlayer;
-        if (player == null) { chat.Print("[HMSync] No local player."); return; }
-        var character = (FFXIVClientStructs.FFXIV.Client.Game.Character.Character*)player.Address;
-
-        // Only cancel when an emote is actually running - a loop (EmoteLoop/InPositionLoop) or a persistent/
-        // one-shot with a live EmoteController.EmoteId. Without this guard, Stop would force Mode=Normal out of
-        // an unrelated mode (e.g. mounted) and glitch it. No emote ⇒ no-op.
-        bool emoteActive = character->Mode == CharacterModes.EmoteLoop
-            || character->Mode == CharacterModes.InPositionLoop
-            || character->EmoteController.EmoteId != 0;
-        if (!emoteActive)
-            return;
-
-        character->EmoteController.EmoteId = 0;
-        character->SetMode(CharacterModes.Normal, 0);
-        character->Mode = CharacterModes.Normal;
-        character->ModeParam = 0;
-        character->Timeline.BaseOverride = 0;
-    }
-
-    // S322: /hms minion <id|name> - summon a minion on yourself (synced to peers in a session). Mirror of
-    // DoEmote. Locked minions only summon INSIDE a session (otherwise it just fakes a local unlock); unlocked
-    // minions summon anywhere. "0" / "off" / "dismiss" clears it. The detector captures the summon + broadcasts.
-    private unsafe void DoMinion(string? arg)
-    {
-        if (string.IsNullOrWhiteSpace(arg))
-        {
-            chat.Print("[HMSync] Usage: /hms minion <id|name>  (e.g. /hms minion 52, /hms minion wind-up). Summons it on you (and syncs to peers in a session). 0 dismisses. Locked minions only summon inside a session.");
-            return;
-        }
-
-        var q = arg.Trim();
-        if (q == "0" || q.Equals("off", StringComparison.OrdinalIgnoreCase) || q.Equals("dismiss", StringComparison.OrdinalIgnoreCase))
-        {
-            stateApply.SummonMinionSelf(0);
-            return;
-        }
-
-        var sheet = dataManager.GetExcelSheet<Lumina.Excel.Sheets.Companion>();
-        if (sheet == null) { chat.Print("[HMSync] Companion sheet unavailable."); return; }
-
-        bool numeric = ushort.TryParse(q, out var parsed);
-        ushort minionId = 0;
-        string label = q;
-
-        foreach (var row in sheet)
-        {
-            if (row.RowId == 0 || row.RowId > ushort.MaxValue) continue;
-            bool match = numeric ? row.RowId == parsed
-                : string.Equals(row.Singular.ToString(), q, StringComparison.OrdinalIgnoreCase);
-            if (match) { minionId = (ushort)row.RowId; if (!numeric) label = row.Singular.ToString(); break; }
-        }
-        if (minionId == 0 && !numeric) // contains-fallback
-        {
-            foreach (var row in sheet)
-            {
-                if (row.RowId == 0 || row.RowId > ushort.MaxValue) continue;
-                var nm = row.Singular.ToString();
-                if (!string.IsNullOrEmpty(nm) && nm.Contains(q, StringComparison.OrdinalIgnoreCase))
-                { minionId = (ushort)row.RowId; label = nm; break; }
-            }
-        }
-        if (minionId == 0)
-        { chat.Print("[HMSync] No minion " + (numeric ? "with ID " + q : "matching \"" + q + "\"") + "."); return; }
-        if (numeric) label = "#" + minionId;
-
-        if (!CanUseMinionSafe(minionId) && !relay.IsSessionActive)
-        {
-            chat.Print("[HMSync] \"" + label + "\" isn't unlocked. Locked minions only summon inside an HMS session.");
-            return;
-        }
-
-        // S322: a repeated click/command on the already-summoned minion DISMISSES it (toggle). A DIFFERENT
-        // minion replaces the current one (SetupCompanion handles the swap). The live minion is read from the
-        // spawned companion object (CompanionData.CompanionId is not the live id).
-        if (CurrentMinionId() == minionId)
-        {
-            stateApply.SummonMinionSelf(0);
-            return;
-        }
-
-        if (stateApply.SummonMinionSelf((short)minionId))
-            config.PushRecentMinion(minionId);
-    }
-
-    // S322: the live summoned minion id (Companion sheet row), or 0 if none is out. Read from the spawned
-    // companion object's BaseId - the same field HaselDebug uses; CompanionData.CompanionId is not the live id.
-    private unsafe ushort CurrentMinionId()
-    {
-        var player = objectTable.LocalPlayer;
-        if (player == null) return 0;
-        var character = (FFXIVClientStructs.FFXIV.Client.Game.Character.Character*)player.Address;
-        return character->CompanionData.CompanionObject != null
-            ? (ushort)character->CompanionData.CompanionObject->BaseId : (ushort)0;
-    }
-
-    // S322k: does the local player have this minion unlocked? UI uses this (via CanUseMinion) to grey locked
-    // rows; DoMinion uses it to gate forcing outside a session. UIState.IsCompanionUnlocked is the analog.
-    private unsafe bool CanUseMinionSafe(ushort minionId)
-    {
-        var ui = FFXIVClientStructs.FFXIV.Client.Game.UI.UIState.Instance();
-        return ui != null && ui->IsCompanionUnlocked(minionId);
-    }
-
-    private unsafe bool CanUseMountSafe(ushort mountId)
-    {
-        var ps = FFXIVClientStructs.FFXIV.Client.Game.UI.PlayerState.Instance();
-        return ps != null && ps->IsMountUnlocked(mountId);
-    }
-
-    // S322k: /hms accessory <id|name> - equip + sync a fashion accessory (ornament). Direct mirror of DoMinion:
-    // numeric or name match against the Ornament sheet, repeated-same toggles off, locked ones gated to a
-    // session. Ornaments are skeletally attached so they ride the puppet natively once SetupOrnament seats them.
-    private unsafe void DoAccessory(string? arg)
-    {
-        if (string.IsNullOrWhiteSpace(arg))
-        {
-            chat.Print("[HMSync] Usage: /hms accessory <id|name>  (e.g. /hms accessory 3 for a parasol). Equips it on you (and syncs to peers in a session). 0 removes. Locked accessories only equip inside a session.");
-            return;
-        }
-
-        var q = arg.Trim();
-        if (q == "0" || q.Equals("off", StringComparison.OrdinalIgnoreCase) || q.Equals("remove", StringComparison.OrdinalIgnoreCase))
-        {
-            stateApply.SummonOrnamentSelf(0);
-            return;
-        }
-
-        var sheet = dataManager.GetExcelSheet<Lumina.Excel.Sheets.Ornament>();
-        if (sheet == null) { chat.Print("[HMSync] Ornament sheet unavailable."); return; }
-
-        bool numeric = ushort.TryParse(q, out var parsed);
-        ushort ornamentId = 0;
-        string label = q;
-
-        foreach (var row in sheet)
-        {
-            if (row.RowId == 0 || row.RowId > ushort.MaxValue) continue;
-            bool match = numeric ? row.RowId == parsed
-                : string.Equals(row.Singular.ToString(), q, StringComparison.OrdinalIgnoreCase);
-            if (match) { ornamentId = (ushort)row.RowId; if (!numeric) label = row.Singular.ToString(); break; }
-        }
-        if (ornamentId == 0 && !numeric) // contains-fallback
-        {
-            foreach (var row in sheet)
-            {
-                if (row.RowId == 0 || row.RowId > ushort.MaxValue) continue;
-                var nm = row.Singular.ToString();
-                if (!string.IsNullOrEmpty(nm) && nm.Contains(q, StringComparison.OrdinalIgnoreCase))
-                { ornamentId = (ushort)row.RowId; label = nm; break; }
-            }
-        }
-        if (ornamentId == 0)
-        { chat.Print("[HMSync] No fashion accessory " + (numeric ? "with ID " + q : "matching \"" + q + "\"") + "."); return; }
-        if (numeric) label = "#" + ornamentId;
-
-        if (!CanUseOrnamentSafe(ornamentId) && !relay.IsSessionActive)
-        {
-            chat.Print("[HMSync] \"" + label + "\" isn't unlocked. Locked accessories only equip inside an HMS session.");
-            return;
-        }
-
-        // Repeated command on the already-equipped ornament REMOVES it (toggle); a different one swaps. The live
-        // ornament is read from the spawned object (OrnamentData.OrnamentId reads 0, the CompanionId trap).
-        if (CurrentOrnamentId() == ornamentId)
-        {
-            stateApply.SummonOrnamentSelf(0);
-            return;
-        }
-
-        if (stateApply.SummonOrnamentSelf((short)ornamentId))
-            config.PushRecentOrnament(ornamentId);
-    }
-
-    // ── S326: map-state handlers (host-only). Each sets the persisted config, mirrors into the capture holder so the
-    // value rides the outbound stream (broadcast to peers), bumps the shared epoch (so peers apply once per change),
-    // applies locally on the host so the host sees it immediately, and saves. Peers apply on receipt (StateApplyService).
-    /// <param name="weatherOverride">The weather the host JUST picked, passed verbatim. See the note below on why
-    /// an explicit pick must not be read back from the engine.</param>
-    private void PushMapState(byte? weatherOverride = null, uint? donorOverride = null, bool? weatherForcedOverride = null)
-    {
-        // Mirror config → capture holder and bump the epoch. Called by every map* handler after it updates config.
-        // SINGLE-AUTHORITY WEATHER - v0.7.475: BROADCAST REALITY, NOT INTENT.
-        //
-        // History, because this reversed twice. Originally the host's raw pick went on the wire; the host's own
-        // Reassert legality-gated locally (falling back to native) while peers applied the raw id, so host and peer
-        // diverged - "peers stuck on none/atmospheric while the host sees sunny". v0.7.429 fixed that by resolving
-        // the wire value to a legal, non-zero id. That killed two real features, because it cannot tell
-        // `MapWeatherId == 0` = "host picked nothing" from `== 0` = "host explicitly picked None - Atmospheric",
-        // and it discards any id not in the map's legal set - which is precisely the debug-weather case (Fog on
-        // 1345, and the cinematic blank the invalid ones fall through to).
-        //
-        // The real defect was never the wire value: it was host and peer resolving INDEPENDENTLY. So resolve once,
-        // on the host, by reading what the engine is actually rendering (EnvManager displayed weather) and shipping
-        // that. Live weather is post-fallback truth - it is whatever the host can SEE:
-        //   • host never picked        → live = the map's native sky   → peers match the host
-        //   • host picked None (0)     → live = 0                      → peers render the same cinematic blank
-        //   • host picked Fog on 1345  → live = that id                → peers render the same stunning sky
-        //   • host picked a dud        → live = whatever it fell to    → peers fall to the same place
-        // In every case peers mirror the host because there is nothing left to re-derive. Same principle the BGM
-        // path already states: mirror VERBATIM, never resolve independently on both sides.
-        //
-        // ⚠ 0 IS NOW A LEGITIMATE WIRE VALUE. The old "peers must never receive 0" invariant is deleted, not
-        // relaxed - and the receiver's matching 0-substitution in ApplyMapState had to go with it. Changing one
-        // end alone is a no-op; that is why this looked like a wire bug and was a pair of independent guards.
-        // ⚠ v0.7.476 - REALITY LAGS THE WRITE. GetActiveWeather reads EnvManager+0x26, the DISPLAYED weather: the
-        // value the engine is rendering, which does not update until at least the next frame. So reading it
-        // immediately after ApplyWeather returns the PREVIOUS sky, and every pick reached peers one weather late -
-        // cycling the dropdown left peers permanently one behind, and a second click on the same entry "fixed" it
-        // only because by then the engine had caught up. Live-read is the right source for a SETTLED state and the
-        // wrong one for a state we just changed.
-        //
-        // So: an explicit pick is passed in and shipped VERBATIM (including 0 = None - Atmospheric, including any
-        // debug id) - we already know the intent, there is nothing to read back. Every other caller (map load,
-        // time, BGM, host succession) pushes state that has been settled for many frames, where the live read is
-        // both accurate and the thing that keeps host and peer from resolving independently.
-        // b183: day/night sky-graft donor. Explicit pick passed verbatim (a city sky-variant chip); else the stored donor.
-        // 0 = static weather (no graft), the default for every plain weather pick. Peers re-engage the SAME embedded graft.
-        // b184: resolve the donor BEFORE the weather — a live graft changes how "reality" must be read (see below).
-        uint effectiveDonor = donorOverride ?? config.MapWeatherDonor;
-        // NB-44: is this weather an EXPLICIT host pick (imposed on peers) or the zone's native baseline (peers keep their
-        // own natively-loaded sky)? The pick funnels (DoMapWeather/setweather) pass true; every other push (map load
-        // reassert, time/BGM/NPC changes) reads the sticky config flag, which is set true on a pick and reset false on
-        // each zone load. This is the whole "don't broadcast first weather on map load" fix — a load ships forced=false,
-        // so the peer resolves its OWN deterministic native weather instead of re-routing the host's byte (the 1010
-        // Magna Glacies desync: the peer grafted a marching city "Fair Skies" over the host's fixed dungeon one).
-        bool effectiveForced = weatherForcedOverride ?? config.MapWeatherForced;
-        // 广播天气的解析规则见 WeatherRouting.ResolveEffectivePushWeather：
-        //   • 显式指定透传（weatherOverride）。
-        //   • b184：嫁接中（donor != 0）广播已存的天气。嫁接从不写引擎显示字节（EnvManager+0x26），读回来的是本图原生值，
-        //     对端会因 IsTimeMarching(原生值, donor) 失败而停掉嫁接。
-        //   • 已加载地图：外来 cram/graft 生效且 donor == 0 时广播显示天气，不能读回原生字节把对端刷回默认；
-        //     显式无天气保持 0；其余广播引擎当前天气（"broadcast reality"）。
-        //   • 未加载虚拟地图：读到的是开放世界天气，与对端无关，回退到已存天气，为空时用本图默认天气。
-        bool zoneLoaded = zoneLoad.IsZoneLoaded;
-        byte effectiveWeather = WeatherRouting.ResolveEffectivePushWeather(
-            weatherOverride, effectiveDonor, config.MapWeatherId, effectiveForced, zoneLoaded,
-            mapSettings.IsWeatherOverridden, mapSettings.GetDisplayWeather(), mapSettings.GetActiveWeather(),
-            zoneLoaded ? (byte)0 : mapSettings.GetDefaultWeather(zoneLoad.CurrentLoadedZone));
-        stateCapture.MapState.WeatherId = effectiveWeather;
-        stateCapture.MapState.WeatherDonor = effectiveDonor;
-        stateCapture.MapState.WeatherForced = effectiveForced;
-        stateCapture.MapState.TimeForced = config.MapTimeForced;
-        stateCapture.MapState.EorzeaHour = config.MapEorzeaHour;
-        stateCapture.MapState.EorzeaMinute = config.MapEorzeaMinute;
-        // SINGLE-AUTHORITY BGM: broadcast the RESOLVED effective track, never 0. The host owns "what plays here" and the
-        // peer mirrors this concrete id VERBATIM (no peer-side GetDefaultBgm / live read - that independent resolution
-        // was the desync: host broadcast 0=follow-default, peer re-resolved and drifted). Explicit pick if set, else the
-        // loaded zone's resolved default (incl. CFC→InstanceContent for instanced zones).
-        uint effectiveBgm = config.MapBgmId != 0 ? config.MapBgmId : mapSettings.GetDefaultBgm(zoneLoad.CurrentLoadedZone);
-        stateCapture.MapState.BgmId = effectiveBgm;
-        stateCapture.MapState.RemoveNpcs = config.MapRemoveNpcs;
-        stateCapture.MapState.HideQuestSigns = config.MapHideQuestSigns;
-        // NB-20: broadcast the current map's granular hidden-DataId set (a fresh array snapshot; null when empty so the
-        // wire stays compact and older peers see nothing new). Peers apply it host-authoritatively via ApplyMapState.
-        stateCapture.MapState.HiddenNpcDataIds = config.MapHiddenNpcDataIds.Count > 0
-            ? System.Linq.Enumerable.ToArray(config.MapHiddenNpcDataIds) : null;
-        stateCapture.MapState.Epoch++;
-        // Keep the service's own copy in sync (used by Reassert after a load).
-        mapSettings.WeatherId = effectiveWeather;
-        mapSettings.WeatherDonor = effectiveDonor;
-        mapSettings.WeatherForced = effectiveForced;
-        mapSettings.TimeForced = config.MapTimeForced;
-        mapSettings.EorzeaHour = config.MapEorzeaHour;
-        mapSettings.EorzeaMinute = config.MapEorzeaMinute;
-        mapSettings.BgmId = effectiveBgm;
-        mapSettings.RemoveNpcs = config.MapRemoveNpcs;
-        mapSettings.HideQuestSigns = config.MapHideQuestSigns;
-        mapSettings.MarkStateSet();
-        // S328aa: engage NPC cleanup live on the host when a map is loaded (peers get it via ApplyMapState).
-        if (MapApplyLive) DriveNpcVisibility(config.MapRemoveNpcs, config.MapHideQuestSigns, stateCapture.MapState.HiddenNpcDataIds);
-        config.Save();
-    }
-
-    // S327r: map settings apply LIVE when hosting AND a synthetic zone is loaded. (The old gate also required
-    // config.MapSettingsTerritory == the loaded zone - but that field belonged to the REMOVED "pick a territory in a
-    // dropdown to pre-configure it" model and is NEVER assigned, so it was permanently 0 → MapApplyLive permanently
-    // FALSE → the host's BGM/weather buttons never applied locally. Under the current "configure the map you're standing
-    // on, live" model there's no separate edit-target: the loaded map IS the edit target, so the check is just
-    // "hosting + zone loaded".)
-    private bool MapApplyLive => relay.HasMapAuthority && zoneLoad.IsZoneLoaded;
-
-    private void DoMapWeather(string? arg)
-    {
-        // Weather is a purely-local cinematic write (EnvManager for the zone you're standing in), so it needs neither a
-        // session nor a loaded synthetic map. With no session, or as the host before a virtual map is loaded, treat it as
-        // a local scene tweak on the real zone (same rule as the UI's local mode): apply live but don't persist it as the
-        // saved map weather and don't broadcast.
-        bool localCinematic = !relay.IsSessionActive || (relay.HasMapAuthority && !zoneLoad.IsZoneLoaded);
-        if (!relay.HasMapAuthority && !localCinematic) { chat.Print("[HMSync] Only the host can set map weather."); return; }
-        // 参数：<id> [donor] [native|preset|graft]，或 <id> <native|preset|graft>。b183：donor 为昼夜嫁接来源 tt，
-        // 0 = 静态天气。UI 的城市天空变体按钮会带 donor，嫁接随之生效并广播。
-        if (!WeatherRouting.TryParseMapWeatherArgs(arg, out var cmd))
-        { chat.Print("[HMSync] Usage: /hms mapweather <id> [donor] [native|preset|graft] (0 = None/atmospheric)."); return; }
-        byte wid = cmd.WeatherId;
-        uint donor = cmd.Donor;
-        if (localCinematic)
-        {
-            // Local-only: apply live via the routed lever, no config write, no PushMapState/ArmMapNudge (no peers).
-            var localResult = ApplyRoutedWeather(cmd);
-            chat.Print("[HMSync] Weather set to " + mapSettings.WeatherName(wid) + " (local).");
-            if (config.ShowDebugCommands) chat.Print(localResult);
-            return;
-        }
-        config.MapWeatherId = wid;
-        config.MapWeatherDonor = donor;
-        config.MapWeatherForced = true;   // NB-44: this is an EXPLICIT host pick — peers must apply it (incl. an explicit None=0). Reset to false on the next zone load.
-        mapSettings.WeatherForced = true;
-        // v0.7.475: apply BEFORE PushMapState. PushMapState now broadcasts the LIVE sky, so pushing first would
-        // ship the PREVIOUS weather and every change would land on peers exactly one pick late. (The UI's Pick()
-        // already applied-then-broadcast; this path was the odd one out.)
-        string? result = MapApplyLive ? ApplyRoutedWeather(cmd) : null;   // apply live only in-session on a loaded map
-        PushMapState(wid, donor, weatherForcedOverride: true);   // verbatim: the pick is intent, not something to read back off a lagging engine field; NB-44 force it on peers
-        ArmMapNudge(wid, donor);    // NB-40: re-broadcast the pick a couple more times so a dropped/not-ready first emit still lands on peers
-        if (config.ShowDebugCommands)
-            chat.Print("[HMSync] Map weather set to " + mapSettings.WeatherName(wid) + (MapApplyLive ? ". " + result : " (saved, applies on map load)."));
-    }
-
-    // 按 WeatherRouting.ResolveApplyAction 分派天气写入：本图天气库内（Auto）、显式 native 与无天气走原生写入，
-    // 外来天气按 preset / 昼夜表 / donor 走静态预设或嫁接。
-    private string ApplyRoutedWeather(MapWeatherCommand cmd)
-    {
-        var action = WeatherRouting.ResolveApplyAction(cmd.WeatherId, cmd.Donor, cmd.Mode,
-            mapSettings.IsWeatherInLoadedBank(cmd.WeatherId), mapSettings.HasTimeMarchingSet(cmd.WeatherId));
-        return action switch
-        {
-            WeatherRouteAction.NativeOnly => mapSettings.SetWeatherNativeOnly(cmd.WeatherId),
-            WeatherRouteAction.UnifiedStatic => mapSettings.SetWeatherUnified(cmd.WeatherId),
-            _ => mapSettings.SetWeatherOrGraft(cmd.WeatherId, cmd.Donor),
-        };
-    }
-
-    // 房主时间设置的本地部分：写 config 并冻结/释放时间，不广播（调用方负责 PushMapState）。
-    private void ApplyHostTimeLocal(ushort hour, byte minute, bool forced)
-    {
-        config.MapEorzeaHour = hour; config.MapEorzeaMinute = minute; config.MapTimeForced = forced;
-        if (forced) mapSettings.ApplyTime(hour, minute); else mapSettings.DisableTimeOverride();
-    }
-
-    private void DoMapTime(string? arg)
-    {
-        // Local cinematic (Debug mode, no session): the time freeze is a purely-local Brio hook, so drive it on the real
-        // zone directly - no config persist, no epoch push (no peers). Mirrors DoMapWeather's localCinematic branch.
-        bool localCinematic = !relay.IsSessionActive && config.ShowDebugCommands;
-        if (!relay.HasMapAuthority && !localCinematic) { chat.Print("[HMSync] Only the host can set map time."); return; }
-        var a = arg?.Trim() ?? "";
-        if (a.Equals("off", StringComparison.OrdinalIgnoreCase))
-        {
-            if (localCinematic) { mapSettings.DisableTimeOverride(); chat.Print("[HMSync] Time hold off (local)."); return; }
-            config.MapTimeForced = false;
-            PushMapState();
-            if (config.ShowDebugCommands) chat.Print("[HMSync] Map time hold off (time flows normally).");
-            return;
-        }
-        // Parse "H" or "H:M".
-        int hour, minute = 0;
-        var parts = a.Split(':');
-        if (parts.Length == 0 || !int.TryParse(parts[0], out hour))
-        { chat.Print("[HMSync] Usage: /hms maptime <hour 0-23>[:minute] | off"); return; }
-        if (parts.Length > 1) int.TryParse(parts[1], out minute);
-        if (localCinematic)
-        {
-            ushort lh = (ushort)Math.Clamp(hour, 0, 23); byte lm = (byte)Math.Clamp(minute, 0, 59);
-            mapSettings.ApplyTime(lh, lm);
-            chat.Print("[HMSync] Time → " + lh + ":" + lm.ToString("D2") + " (local, held).");
-            return;
-        }
-        config.MapTimeForced = true;
-        config.MapEorzeaHour = (ushort)Math.Clamp(hour, 0, 23);
-        config.MapEorzeaMinute = (byte)Math.Clamp(minute, 0, 59);
-        PushMapState();
-        if (MapApplyLive) mapSettings.ApplyTime(config.MapEorzeaHour, config.MapEorzeaMinute);   // live only in-session
-        chat.Print("[HMSync] Map time → " + config.MapEorzeaHour + ":" + config.MapEorzeaMinute.ToString("D2") +
-            (MapApplyLive ? " (held)." : " (saved; applies on map load)."));
-    }
-
-    private void DoMapBgm(string? arg)
-    {
-        // Local cinematic (Debug mode, no session): BGM playback is a purely-local scene-0 write, so play/silence on the
-        // real zone directly - no config persist, no epoch push (no peers). Mirrors DoMapWeather's localCinematic branch.
-        bool localCinematic = !relay.IsSessionActive && config.ShowDebugCommands;
-        if (!relay.HasMapAuthority && !localCinematic) { chat.Print("[HMSync] Only the host can set map BGM."); return; }
-        var a = arg?.Trim() ?? "";
-        // Support "stop" as an explicit silence + a numeric id.
-        if (a.Equals("stop", StringComparison.OrdinalIgnoreCase)) a = "0";
-        if (!uint.TryParse(a, out var bid)) { chat.Print("[HMSync] Usage: /hms mapbgm <id> | stop  (0/stop = none)."); return; }
-        if (localCinematic)
-        {
-            if (bid == 0) mapSettings.StopBgm(); else mapSettings.PlayBgm(bid);
-            chat.Print("[HMSync] BGM " + (bid == 0 ? "stopped" : "→ " + mapSettings.BgmName(bid)) + " (local).");
-            return;
-        }
-        config.MapBgmId = bid;
-        PushMapState();
-        if (MapApplyLive) mapSettings.PlayBgm(bid);   // real playback (scene-0 write) - in-session only
-        // No chat notification on BGM change - the Music tab shows the current track; per-change chat lines are noise.
-    }
-
-    // NB-20: the map these NPC-hide prefs belong to (the loaded virtual zone, 0 = none). Per-map persistence keys on it.
-    private uint NpcHideZone() => zoneLoad.IsZoneLoaded ? zoneLoad.CurrentLoadedZone : 0u;
-
-    private void DoMapNpc(string? arg)
-    {
-        if (!relay.HasMapAuthority) { chat.Print("[HMSync] Only the host can set NPC removal."); return; }
-        var a = arg?.Trim() ?? "";
-        config.MapRemoveNpcs = a.Equals("on", StringComparison.OrdinalIgnoreCase);
-        var z = NpcHideZone(); if (z != 0) config.SaveNpcHideCache(z);   // record per-map (also Saves)
-        PushMapState();
-        if (config.ShowDebugCommands) chat.Print("[HMSync] Remove NPCs " + (config.MapRemoveNpcs ? "on (event NPCs hidden, striking dummies kept)." : "off (NPCs restored).")
-            + (MapApplyLive ? "" : " (saved; applies on map load)."));
-    }
-
-    private void DoMapQuestSigns(string? arg)
-    {
-        if (!relay.HasMapAuthority) { chat.Print("[HMSync] Only the host can set quest-sign hiding."); return; }
-        var a = arg?.Trim() ?? "";
-        config.MapHideQuestSigns = a.Equals("on", StringComparison.OrdinalIgnoreCase);
-        var z = NpcHideZone(); if (z != 0) config.SaveNpcHideCache(z);   // record per-map (also Saves)
-        PushMapState();
-        if (config.ShowDebugCommands) chat.Print("[HMSync] Hide quest signs " + (config.MapHideQuestSigns ? "on (over-head quest markers hidden, NPCs kept)." : "off (quest markers restored).")
-            + (MapApplyLive ? "" : " (saved; applies on map load)."));
-    }
-
-    /// <summary>NB-20: host toggles one ENpc DataId in the current map's granular hidden set (add if absent, remove if
-    /// present). Persists per-map and re-broadcasts. Called from the dot-lens picker (via HideNpcDataId) and any command.</summary>
-    private void ToggleHiddenNpc(uint dataId)
-    {
-        if (!relay.HasMapAuthority || dataId == 0) return;
-        if (!config.MapHiddenNpcDataIds.Add(dataId)) config.MapHiddenNpcDataIds.Remove(dataId);
-        var z = NpcHideZone(); if (z != 0) config.SaveNpcHideCache(z);
-        PushMapState();
-    }
-
-    /// <summary>NB-20: is this ENpc DataId currently hidden on the loaded map? (dot-lens colouring.)</summary>
-    private bool IsNpcDataIdHidden(uint dataId) => config.MapHiddenNpcDataIds.Contains(dataId);
-
-    /// <summary>NB-20: clear ALL granular hides for the current map (leaves hide-all / hide-markers alone). "restore".</summary>
-    private void RestoreHiddenNpcs()
-    {
-        if (!relay.HasMapAuthority) return;
-        if (config.MapHiddenNpcDataIds.Count == 0) return;
-        config.MapHiddenNpcDataIds.Clear();
-        var z = NpcHideZone(); if (z != 0) config.SaveNpcHideCache(z);
-        PushMapState();
-    }
-
     // ── S326f: session participants (Wholist-style) + host per-peer actions ──────────────────────────────────────
     // Resolves each registered peer to its live PlayerObject for name/world/FC/distance. Runs per-frame from the UI;
     // kept cheap (object-table lookups, no allocation beyond the list). Unresolved peers (not yet streamed in) show
@@ -5136,9 +2416,9 @@ public sealed class HMSyncPlugin : IDalamudPlugin
     // intent so the UI is present; the actual summon lands with the relay-side command. (§E session-management.)
     private void DoSummonPeer(string peerId)
     {
-        if (!relay.IsHost) { chat.Print("[HMSync] Only the host can summon."); return; }
+        if (!relay.IsHost) { chat.Print("[HMSync] 只有房主可以召唤成员。"); return; }
         if (config.ShowDebugCommands)
-            chat.Print("[HMSync] Summon requested (peer " + peerId + "). Relay summon message not yet implemented.");
+            chat.Print("[HMSync] 已请求召唤成员 " + peerId + "，但中继暂不支持召唤。");
         // TODO(§E): relay.SendSummon(peerId, hostPosition); peer applies via SetPosition on receipt.
     }
 
@@ -5146,26 +2426,26 @@ public sealed class HMSyncPlugin : IDalamudPlugin
     // broadcasts PeerLeft; the kicked client receives Error code 5 and tears down.
     private void DoKickPeer(string peerId)
     {
-        if (!relay.IsHost) { chat.Print("[HMSync] Only the host can remove peers."); return; }
-        chat.Print("[HMSync] Removing " + PeerName(peerId) + " from the room.");
+        if (!relay.IsHost) { chat.Print("[HMSync] 只有房主可以移出成员。"); return; }
+        chat.Print("[HMSync] 正在将 " + PeerName(peerId) + " 移出房间。");
         _ = relay.SendKick(peerId);
     }
 
     private void DoRoomPassword(string? arg)
     {
-        if (!relay.IsHost) { chat.Print("[HMSync] Only the host can set a room password."); return; }
+        if (!relay.IsHost) { chat.Print("[HMSync] 只有房主可以设置房间密码。"); return; }
         var pw = arg?.Trim() ?? "";
-        chat.Print("[HMSync] Room password " + (pw.Length == 0 ? "cleared" : "set") +
-            " - enforcement needs relay support (not yet active).");
+        chat.Print("[HMSync] 房间密码" + (pw.Length == 0 ? "已清除" : "已设置") +
+            "，但中继暂不支持，目前不生效。");
         // TODO(§E): relay.SetRoomPassword(pw); server rejects joins without the matching password.
     }
 
     private void DoRoomLock(string? arg)
     {
-        if (!relay.IsHost) { chat.Print("[HMSync] Only the host can lock the room."); return; }
+        if (!relay.IsHost) { chat.Print("[HMSync] 只有房主可以锁定房间。"); return; }
         var on = (arg?.Trim() ?? "").Equals("on", StringComparison.OrdinalIgnoreCase);
-        chat.Print("[HMSync] Room lock " + (on ? "ON" : "OFF") +
-            " - enforcement needs relay support (not yet active).");
+        chat.Print("[HMSync] 房间锁定" + (on ? "已开启" : "已关闭") +
+            "，但中继暂不支持，目前不生效。");
         // TODO(§E): relay.SetRoomLocked(on); server refuses new joiners while locked.
     }
 
@@ -5173,386 +2453,14 @@ public sealed class HMSyncPlugin : IDalamudPlugin
     // drop IsHost when that broadcast returns. (Explicit pick - distinct from leave-driven auto-succession.)
     private void DoTransferHost(string peerId)
     {
-        if (!relay.IsHost) { chat.Print("[HMSync] Only the host can transfer host."); return; }
-        chat.Print("[HMSync] Transferring host to " + PeerName(peerId) + ".");
+        if (!relay.IsHost) { chat.Print("[HMSync] 只有房主可以转让房主。"); return; }
+        chat.Print("[HMSync] 正在把房主转让给 " + PeerName(peerId) + "。");
         _ = relay.SendHostTransfer(peerId);
-    }
-
-    // Teleport the local player to a lobby participant's live position. Purely local: it reuses DoTeleport (SetPosition
-    // + the 12-frame hold), no host authority and no relay traffic - so any member can jump to any other member. We read
-    // the peer's CURRENT rendered object position (not a stored/synthetic coord) so the landing spot is where the body
-    // actually is this frame. If the peer isn't bound to a live object yet, there's nothing to jump to - tell the user.
-    private void DoTeleportToPeer(string peerId)
-    {
-        // Gate identical to fly/noclip/carpet (MovementResearchAllowed = a loaded HMS map/cutscene OR research mode):
-        // teleporting to a peer is a legit convenience inside a loaded map (sandboxed behind the packet filter), but on
-        // the bare live server zone it's a real-server teleport cheat. Blocked there unless research mode is on - the
-        // /hms debug magic, itself reachable only with the Config debug checkbox. Authoritative re-check so the backend
-        // agrees with the UI gate even if a future caller bypasses the greyed menu item.
-        if (!MovementResearchAllowed())
-        {
-            chat.Print("[HMSync] Teleport to a member is only available on a loaded map or cutscene.");
-            return;
-        }
-        if (!stateApply.Peers.TryGetValue(peerId, out var info) || info.ObjectIndex is not { } idx
-            || objectTable[idx] is not Dalamud.Game.ClientState.Objects.SubKinds.IPlayerCharacter pc)
-        {
-            chat.Print("[HMSync] Can't teleport - " + PeerName(peerId) + " isn't visible right now.");
-            return;
-        }
-        DoTeleport(pc.Position);
     }
 
     // Resolve a relay PeerId to a display name for notifications/menus; falls back to the id if not yet resolved.
     private string PeerName(string peerId)
         => stateApply.Peers.TryGetValue(peerId, out var pi) && !string.IsNullOrEmpty(pi.CharacterName) ? pi.CharacterName : peerId;
-
-    // S322k: the live equipped ornament id (Ornament sheet row), or 0 if none. Read from the spawned object's
-    // OrnamentId - the container-side OrnamentData.OrnamentId reads 0, the same trap as CompanionData.CompanionId.
-    private unsafe ushort CurrentOrnamentId()
-    {
-        var player = objectTable.LocalPlayer;
-        if (player == null) return 0;
-        var character = (FFXIVClientStructs.FFXIV.Client.Game.Character.Character*)player.Address;
-        // S323b: the LIVE worn ornament is the CONTAINER's OrnamentId (@0x18). While equipped, the ornament OBJECT's
-        // own OrnamentId reads 0 (the opposite of intuition) - matching LocalStateDetector's proven read.
-        return character->OrnamentData.OrnamentId;
-    }
-
-    // S326p: the local player's current mount id (0 = not mounted). MountContainer @Character 0x670, MountId @+0x18.
-    // Powers the dynamic Mount/Dismount button.
-    private unsafe ushort CurrentMountId()
-    {
-        var player = objectTable.LocalPlayer;
-        if (player == null) return 0;
-        var character = (FFXIVClientStructs.FFXIV.Client.Game.Character.Character*)player.Address;
-        return character->Mount.MountId;
-    }
-
-    // S326p: is an emote/pose currently playing on the local player (for the dynamic Play/Stop button).
-    private unsafe bool IsEmotePlaying()
-    {
-        var player = objectTable.LocalPlayer;
-        if (player == null) return false;
-        var character = (FFXIVClientStructs.FFXIV.Client.Game.Character.Character*)player.Address;
-        return character->EmoteController.EmoteId != 0;
-    }
-
-    // S322k: does the local player have this ornament unlocked? Gates forcing outside a session.
-    // PlayerState.IsOrnamentUnlocked is the analog of UIState.IsCompanionUnlocked.
-    private unsafe bool CanUseOrnamentSafe(ushort ornamentId)
-    {
-        var ps = FFXIVClientStructs.FFXIV.Client.Game.UI.PlayerState.Instance();
-        return ps != null && ps->IsOrnamentUnlocked(ornamentId);
-    }
-
-    // Plays the emote on the local player. Three paths, picked by emote kind and current state:
-    //   1. Usable emote from a clean (non-looping) state → AgentEmote.ExecuteEmote, the in-game menu path -
-    //      owns the full lifecycle and natively interrupts a prior one-shot (/wave → /point).
-    //   2. Anything interrupting a LOOP, or a genuinely locked emote → break the old loop (the receiver's
-    //      move-cancel, which also forces Mode=Normal so the detector observes the change) then drive the new
-    //      emote directly via SetMode + PlayTimeline. The agent is NOT usable for (2): clearing the loop's
-    //      emote state the same frame makes its execute silently no-op. Both persistent and one-shot use
-    //      PlayTimeline (not PlayActionTimeline) so the id lands in TimelineIds[0] where the detector reads it.
-    // All client-side only; the resulting state is read by LocalStateDetector and synced through the normal
-    // capture → ApplyEmoteFromSheet pipeline.
-    // NB-40 wrapper: HMS's own emote play must judge on GENUINE ownership, exactly as prod does - but
-    // EmoteUnlockService hooks UIState.IsEmoteUnlocked / EmoteManager.CanExecuteEmote to lie "unlocked/usable" in
-    // session so the game's NATIVE emote path (/confirm etc.) fires locked emotes. Those hooks honour a SelfCall
-    // flag: while it's set they return the truth. Setting it across this whole method makes the spoof invisible
-    // to HMS's own branch selection (so `hms emote <locked>` keeps taking its proven force-play path) while
-    // leaving the spoof active for the game's own reads. One flag, no per-read plumbing.
-    private unsafe void PlayResolvedEmote(ushort emoteId, ushort introTl, ushort loopTl, string label)
-    {
-        emoteUnlock.SelfCall = true;
-        try { PlayResolvedEmoteCore(emoteId, introTl, loopTl, label); }
-        finally { emoteUnlock.SelfCall = false; }
-    }
-
-    // NB-40: force-play a GENUINELY-LOCKED emote by id through HMS's own client-force path. Called from
-    // EmoteUnlockService's executor redirect when a native trigger (/confirm, emote menu, hotbar) fires a locked
-    // emote in-session - the game's own executor would refuse it silently, so we resolve its timelines (exactly as
-    // DoEmote does: intro = ActionTimeline[1], loop = ActionTimeline[0]) and drive PlayResolvedEmote, which takes
-    // the proven direct-play branch for locked emotes. Returns true when it dispatched a play (the redirect then
-    // suppresses the engine's refusing executor). Runs on the framework thread (the executor detour does).
-    // PlayResolvedEmote sets SelfCall, so this never re-enters the redirect.
-    private unsafe bool TryForcePlayLockedEmote(ushort emoteId)
-    {
-        try
-        {
-            var sheet = dataManager.GetExcelSheet<Lumina.Excel.Sheets.Emote>();
-            var row = sheet?.GetRowOrDefault(emoteId);
-            if (row == null) return false;
-            ushort introTl = (ushort)row.Value.ActionTimeline[1].RowId;
-            ushort loopTl = (ushort)row.Value.ActionTimeline[0].RowId;
-            string label = row.Value.Name.ToString();
-            if (string.IsNullOrEmpty(label)) label = "#" + emoteId;
-            config.PushRecentEmote(emoteId);
-            PlayResolvedEmote(emoteId, introTl, loopTl, label);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            log.Error("[HMSync] [EMOTE-REDIR] force-play failed for id=" + emoteId + ": " + ex.Message);
-            return false;
-        }
-    }
-
-    private unsafe void PlayResolvedEmoteCore(ushort emoteId, ushort introTl, ushort loopTl, string label)
-    {
-        var player = objectTable.LocalPlayer;
-        if (player == null) { chat.Print("[HMSync] No local player."); return; }
-        var character = (FFXIVClientStructs.FFXIV.Client.Game.Character.Character*)player.Address;
-
-        // Is a looped emote currently running that this new emote has to interrupt? Decided up front because
-        // it changes BOTH whether we break the old loop and how we play the new emote.
-        //
-        // v0.7.388 - POSTURES ARE NOT LOOPS TO BREAK. This used to include InPositionLoop, which is the mode
-        // the game uses for SITTING, GROUND-SITTING and SLEEPING (EmoteMode.ConditionMode = 11: Sit, Sit on
-        // Ground, Sleep, Stand Up - 15 rows). Treating a posture as an interruptible loop sent every emote
-        // played while seated down the breaker branch, and the breaker forces Mode=Normal - which STANDS THE
-        // CHARACTER UP before playing the standing variant. That is why `/hms emote airquotes` stood you up
-        // while the native `/airquotes` correctly played the seated version.
-        //
-        // Only ConditionMode = 3 (EmoteLoop - the 97 dances/cheers/persistent emotes) is a genuine loop that
-        // the agent cannot interrupt and that therefore needs the breaker. A posture must be PRESERVED: the
-        // game plays the emote's seated variant over it and returns to the pose afterwards, which is exactly
-        // what AgentEmote.ExecuteEmote does natively. Ruleset §5.2 - drive the engine's own path rather than
-        // reconstructing the presentation.
-        //
-        // (This also fixes the posture-variant problem generally: the agent picks the right
-        // ActionTimeline slot for the current posture - ground-sit [2], chair-sit [3], upper-body [4] -
-        // whereas the direct-play branch below only ever knows about slot 0/1.)
-        bool interruptingLoop = character->Mode == CharacterModes.EmoteLoop;
-
-        var agent = FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentEmote.Instance();
-        bool usable = agent != null && agent->CanUseEmote(emoteId);
-
-        // ── ANIM: replicate the ENGINE's condition restrictions (v0.7.392) ────────────────────────
-        // The direct-play branch below is a deliberate bypass - it is how HMS lets you play emotes you
-        // have not unlocked, inside a session. But it bypassed EVERY refusal, not just the unlock one:
-        // when CanUseEmote said no for a STATE reason, HMS fell through and forced the emote anyway.
-        //
-        // That is the Gulp bug. Gridanian/Ul'dahn/Lominsan Gulp (301/302/303) do not fire in the real
-        // game while seated - the engine refuses. HMS forced them, and since those three carry no
-        // posture variants at all (ConditionMode 3, slots 0 and 1 only), the standing loop played
-        // wherever the body already was, i.e. on top of the chair. The visible symptom looked like a
-        // positioning bug; the actual fault was invoking something the game had declined.
-        //
-        // Fix: tell the two refusals apart, and let the ENGINE be the authority for the second - no
-        // hand-tuned condition table, no per-emote special cases.
-        //   UIState.IsEmoteUnlocked(id)        - do you own it
-        //   EmoteManager.CanExecuteEmote(id)   - can you do it RIGHT NOW (engine-level, not the UI agent)
-        // unlocked && !executable  ->  the game is refusing on state grounds. Refuse too.
-        // !unlocked                ->  HMS's in-session bypass stands, exactly as designed.
-        //
-        // (Restrictions we may WANT to lift later - mount actions in particular - are a separate case
-        // and should be lifted explicitly here, not by leaving the whole gate open.)
-        //
-        // NB-40: this whole method runs inside emoteUnlock.SelfCall (see the PlayResolvedEmote wrapper), so the
-        // two in-session emote-unlock hooks are INERT for these reads - HMS's own path judges on genuine
-        // ownership exactly as prod does. The hooks exist only to open the game's NATIVE emote path (/confirm).
-        var uiState = FFXIVClientStructs.FFXIV.Client.Game.UI.UIState.Instance();
-        var emoteMgr = FFXIVClientStructs.FFXIV.Client.Game.Control.EmoteManager.Instance();
-        bool unlocked = uiState != null && uiState->IsEmoteUnlocked(emoteId);
-        bool executable = emoteMgr == null || emoteMgr->CanExecuteEmote(emoteId);
-
-        log.Debug("[HMSync] [EMOTEGATE] id=" + emoteId + " '" + label + "' unlocked=" + unlocked +
-            " canExecute=" + executable + " canUse=" + usable +
-            " mode=" + character->Mode + "/" + character->ModeParam);
-
-
-        // Usable emote from a clean (non-looping) state → AgentEmote.ExecuteEmote, the in-game menu path: it
-        // owns the full lifecycle and natively interrupts a prior one-shot (proven: /wave → /point). It is
-        // NOT used to interrupt a LOOP: force-clearing the loop's emote state the same frame makes the agent's
-        // execute silently no-op (the "looped → non-looped doesn't register" bug). Those go through the direct
-        // play below, which survives the breaker (proven: forced-loop → forced-loop interrupts cleanly).
-        // ── v0.7.395: congruency by default, better where we can ──────────────────────────────────
-        // The game's own emote window shows each emote's legal conditions, and it is right: Gridanian
-        // Gulp (301) is STANDING-ONLY. Its sheet row has slots 0 and 1 only - no posture variants at
-        // all - so refusing it while seated is correct behaviour, not a bug. Confirmed in the live
-        // game: it will not fire seated on a bench or on a chair, HMS session or not.
-        //
-        // But HMS can do better here, and it costs nothing. Both gulp timelines are
-        // ActionTimeline.Slot=3 - the ADD lane, not the base lane. An additive animation LAYERS OVER a
-        // held pose instead of replacing it, so direct-playing the standing drink while the sit pose
-        // holds underneath produces a genuine seated drink. SE authored the motion on a lane that
-        // composes; they simply never wired a seated entry point for it.
-        //
-        // The rule, derived from the sheet rather than hand-tuned per emote:
-        //   in a posture AND the emote has NO posture variant  ->  direct play (layer it over the pose)
-        //   otherwise                                          ->  the agent, which picks the right
-        //                                                          posture slot when one exists
-        // So 301 seated gains a seated drink, 301 standing is unchanged, and Drink Tea (239) - which
-        // DOES ship a seated form, u_sp39 in slots 2/3/4 - keeps going through the agent so the game's
-        // own stock variant is used rather than one we improvised.
-        // ── v0.7.397: congruency. `/hms emote X` behaves like `/X`. ───────────────────────────────
-        // The game's emote window publishes each emote's legal conditions and it is correct: Gridanian
-        // Gulp (301) is STANDING-ONLY. Its sheet row carries slots 0 and 1 only - no posture variant -
-        // and the live game refuses it from a bench or a chair, HMS session or not.
-        //
-        // Neither engine predicate detects this. CanUseEmote and CanExecuteEmote BOTH returned true for
-        // 301 while seated, and the agent then stood the character up to play it. So the authority here
-        // has to be the SHEET, which states the fact plainly: no variant in slots 2/3/4 means no seated
-        // form exists.
-        //
-        //   in a posture AND no posture variant  ->  refuse, exactly as the slash command does
-        //
-        // ⚠ WE CAN DO BETTER THAN THIS, and it is written up - see
-        // "Synthetic emotes via additive-lane compositing" (2026-07-23). These clips are
-        // ActionTimeline.Slot=3 (Add lane), so driving them through PlayActionTimeline with NO SetMode
-        // layers them over a held pose and yields a seated drink the game never shipped. That was built
-        // in v0.7.396 and REMOVED here on purpose: it is local-only, because LocalStateDetector reads
-        // TimelineIds[0] and Mode to recognise a one-shot and the layering path deliberately changes
-        // neither, so peers see nothing. A synthetic emote only the performer can see is worthless for
-        // RP. Re-landing it needs the emote id carried as an epoch event so the receiver can run the
-        // same PlayActionTimeline - a scoped wire change, post-release, tracked as peer visibility.
-        bool inPosture = character->Mode == CharacterModes.InPositionLoop;
-        bool hasPostureVariant = false;
-        {
-            var esheet = dataManager.GetExcelSheet<Lumina.Excel.Sheets.Emote>();
-            var erow = esheet?.GetRowOrDefault(emoteId);
-            if (erow != null)
-            {
-                var baseTl = erow.Value.ActionTimeline[0].RowId;
-                for (int i = 2; i <= 4; i++)
-                {
-                    var v = erow.Value.ActionTimeline[i].RowId;
-                    if (v != 0 && v != baseTl) { hasPostureVariant = true; break; }
-                }
-            }
-        }
-
-        log.Debug("[HMSync] [EMOTEGATE] id=" + emoteId + " mode=" + character->Mode + "/" +
-            character->ModeParam + " inPosture=" + inPosture +
-            " hasPostureVariant=" + hasPostureVariant);
-
-        if (inPosture && !hasPostureVariant)
-        {
-            // Silent, deliberately. The native slash command says nothing when it refuses either, so a
-            // chat line would be MORE noise than the behaviour we are replicating - and it would double
-            // up once the compositing blend lands. The debug line above records it.
-            return;
-        }
-
-        // Congruency gate for everything the engine itself declines (unlock is exempt - playing locked
-        // emotes in-session is the deliberate RP bypass, per DoEmote's own note).
-        if (unlocked && !executable)
-        {
-            chat.Print("[HMSync] " + label + " can't be used right now.");
-            return;
-        }
-
-        if (usable && !interruptingLoop)
-        {
-            // addToHistory:false - scripted play, keep it out of the player's recent-emote history.
-            agent->ExecuteEmote(emoteId, addToHistory: false);
-        }
-        else
-        {
-            // BREAKER: dismiss the running loop before replacing it - the same state reset the game does on
-            // move. Clear the emote owner so the game stops re-stamping the mode from EmoteController, reset
-            // the mode, release the base override. This is the receiver's proven move-cancel (ApplyEmoteState);
-            // a bare SetMode(Normal) is overwritten next frame, leaving the old loop to resume.
-            if (interruptingLoop)
-            {
-                character->EmoteController.EmoteId = 0;
-                character->SetMode(CharacterModes.Normal, 0);
-                // Force the mode FIELD to Normal too. LocalStateDetector reads character->Mode directly, and a
-                // one-shot following this sets no mode of its own - so unless Mode reads Normal the detector
-                // treats the new timeline as a sustained pose and never broadcasts it (peer misses the
-                // interrupt). EmoteId=0 above stops the game re-stamping the loop, so this value holds.
-                character->Mode = CharacterModes.Normal;
-                character->ModeParam = 0;
-                character->Timeline.BaseOverride = 0;
-            }
-
-            // Direct play - genuinely locked emotes, AND any emote interrupting a loop. Mirrors the receiver's
-            // ApplyEmoteFromSheet.
-            var sheet = dataManager.GetExcelSheet<Lumina.Excel.Sheets.Emote>();
-            var entry = sheet.GetRow(emoteId);
-
-            // 318 "divine arm" etc. auto-draw the weapon (native /bm); while sheathed the animation no-ops.
-            // Mirror the peer-side draw: flag + base-evict (34) + class-resolved draw flourish.
-            if (entry.DrawsWeapon && !character->Timeline.IsWeaponDrawn)
-            {
-                character->Timeline.IsWeaponDrawn = true;
-                character->Timeline.TimelineSequencer.PlayTimeline(34);
-                character->Timeline.TimelineSequencer.PlayTimeline(LocomotionData.WeaponDraw);
-            }
-
-            var conditionMode = (CharacterModes)entry.EmoteMode.Value.ConditionMode;
-            if (conditionMode != 0)
-            {
-                // Persistent emote → SetMode sustains the loop + drives mode-based sync + lets the game cancel
-                // on movement. (Proven for forced-loop → forced-loop.)
-                character->Timeline.BaseOverride = 0;
-                character->SetMode(conditionMode, (byte)entry.EmoteMode.RowId);
-                character->Timeline.IsWeaponDrawn = entry.DrawsWeapon;
-                character->Timeline.TimelineSequencer.PlayTimeline(introTl > 0 ? introTl : loopTl);
-            }
-            else
-            {
-                // One-shot - from idle OR interrupting a loop (the breaker above already returned us to a
-                // clean Normal state, so it's the same case either way).
-                //
-                // v0.7.398 - POSTURE-AWARE SLOT SELECTION.
-                // This branch used to play ActionTimeline[0] unconditionally: the STANDING clip. For an
-                // emote with a stock seated form that is simply wrong, and it is why `/hms emote 239`
-                // (Drink Tea) stood the character up - 239 ships 8058 `sp39` standing in slot 0 and 8064
-                // `u_sp39` seated in slots 2/3/4, and only slot 0 was ever read.
-                //
-                // Why this branch and not the agent: the agent refuses emotes the character has not
-                // unlocked, which is exactly the RP case HMS exists to serve. So the bypass has to do the
-                // posture selection itself - the agent is not available to do it for us.
-                //
-                //   ModeParam is the EmoteMode row: 1 = Sit on Ground -> slot 2 (j_)
-                //                                   2 = Sit (chair)   -> slot 3 (s_)
-                //   Mounted                                           -> slot 4 (u_)
-                // Slot 4 is the general upper-body fallback, so an emote carrying only that still resolves.
-                ushort postureTl = 0;
-                if (inPosture || character->Mode == CharacterModes.Mounted)
-                {
-                    int slot = character->Mode == CharacterModes.Mounted ? 4
-                             : character->ModeParam == 1 ? 2
-                             : character->ModeParam == 2 ? 3
-                             : 4;
-                    postureTl = (ushort)entry.ActionTimeline[slot].RowId;
-                    if (postureTl == 0) postureTl = (ushort)entry.ActionTimeline[4].RowId;
-                    if (postureTl == loopTl) postureTl = 0;   // no distinct variant - nothing gained
-                }
-
-                if (postureTl != 0)
-                {
-                    // The seated/mounted variants are authored to COMPOSE over the held pose, so they go
-                    // on the ACTION lane. PlayTimeline would land them in TimelineIds[0] and evict the
-                    // pose - the same base-lane mistake that produced the cpose regression in the visor
-                    // arc, and the same one standing the character up here.
-                    //
-                    // ⚠ TRADE-OFF, deliberate: LocalStateDetector recognises a one-shot by reading
-                    // TimelineIds[0], which this path does not touch, so the seated form is LOCAL-ONLY.
-                    // Before this change the emote synced - but synced the WRONG animation, having first
-                    // stood the character up. Correct-and-unsynced beats wrong-and-synced for a pose the
-                    // player is deliberately holding. Syncing it properly is the same epoch-carried
-                    // emote-id wire change already scoped post-release for the compositing work; both
-                    // land together.
-                    character->Timeline.PlayActionTimeline(postureTl);
-                    log.Debug("[HMSync] [EMOTEGATE] posture variant tl=" + postureTl +
-                        " (base " + loopTl + ") mode=" + character->Mode + "/" + character->ModeParam);
-                }
-                else
-                {
-                    // PlayTimeline both plays the animation AND lands the id in
-                    // TimelineSequencer.TimelineIds[0] - the exact field LocalStateDetector reads to
-                    // recognise and broadcast a one-shot, so the peer gets it. (PlayActionTimeline(tl,34)
-                    // plays the same animation on the ACTION lane, leaving TimelineIds[0] unchanged, so the
-                    // detector never saw it and the peer missed the interrupt. The receiver only needs the
-                    // action lane because IT doesn't clear the mode first; we do.)
-                    character->Timeline.TimelineSequencer.PlayTimeline(loopTl);
-                }
-            }
-        }
-    }
 
     // ── Relay events (background thread → main thread) ──
 
@@ -5572,7 +2480,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             // character is in render range). So we no longer guess a body from the object table here - that was the
             // fragile positional/name path (the residential-district misattribution). Just announce the connection; the
             // participant list will fill in the name once the peer's identity resolves.
-            chat.Print("[HMSync] " + (string.IsNullOrEmpty(characterName) ? "A peer" : characterName) + " connected to the session.");
+            chat.Print("[HMSync] " + (string.IsNullOrEmpty(characterName) ? "一位成员" : characterName) + " 加入了会话。");
 
             // S331 (late-join signal fix): when a peer joins, re-send our FULL current state once so the newcomer
             // catches up on everything set-once-static - our Moniker name, held emote/cpose stance, mount, minion,
@@ -5623,7 +2531,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         log.Information("[HMSync] Re-sent zone-load (territory " + territory + ") to catch up a joining peer.");
     }
 
-    private void OnPeerLeft(string peerId) => RemovePeerFromSession(peerId, "left the session.");
+    private void OnPeerLeft(string peerId) => RemovePeerFromSession(peerId, "离开了会话。");
 
     // b248: shared departing-peer teardown. Both the relay's clean LeaveRoom (OnPeerLeft) AND the heartbeat-timeout
     // reaper (below) funnel here, so a silent drop the relay never announced is cleaned up identically to a graceful
@@ -5635,7 +2543,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         {
             // S322: announce by name (was a nameless "Peer disconnected."). Grab the name before unregister.
             if (!stateApply.Peers.TryGetValue(peerId, out var info)) return;   // already removed - nothing to tear down
-            string who = string.IsNullOrEmpty(info.CharacterName) ? "A peer" : info.CharacterName;
+            string who = string.IsNullOrEmpty(info.CharacterName) ? "一位成员" : info.CharacterName;
             if (info.ContentId != 0) disguiseSync.OnPeerDeparted(info.ContentId);   // FEAT-R2: revert disguise + despawn their mirror puppets (before unregister drops the roster entry)
             if (info.ContentId != 0) lobbyNameplate.OnPeerDeparted(info.ContentId);   // b195: forget their cached lobby nameplate (ClearName below restores the real plate)
             if (info.ObjectIndex.HasValue)
@@ -5662,7 +2570,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         lastPeerReapTick = nowTick;
         var timedOut = stateApply.CollectTimedOutPeerIds(PeerHeartbeatTimeoutMs);
         for (int i = 0; i < timedOut.Count; i++)
-            RemovePeerFromSession(timedOut[i], "timed out (no signal) - removed from the session.");
+            RemovePeerFromSession(timedOut[i], "长时间没有信号，已移出会话。");
     }
 
     // The current host's relay PeerId - tracked so the roster can pin + amber-tint the host on everyone's screen. Set
@@ -5683,30 +2591,9 @@ public sealed class HMSyncPlugin : IDalamudPlugin
                 // AND restart the epoch. So seed our MapState from the last map-state we APPLIED - same values, and
                 // the epoch continues from where the old host left off (our next change is inheritedEpoch+1).
                 var inherited = stateApply.LastAppliedMapState;
-                if (inherited != null)
-                {
-                    stateCapture.MapState.WeatherId = inherited.MapWeatherId;
-                    stateCapture.MapState.WeatherDonor = inherited.MapWeatherDonor;   // b183: inherit the day-night graft donor too
-                    stateCapture.MapState.WeatherForced = inherited.MapWeatherForced; // NB-44: inherit whether the weather is an explicit forced pick
-                    // NB-44: forced-ness is INTENT (not observable from the engine like the live weather byte is), so a
-                    // promoted host can't re-derive it by reading the sky — seed config from the inherited state so our
-                    // next PushMapState() (e.g. a time drag) keeps forcing the old host's pick instead of silently
-                    // dropping to forced=false and reverting every peer to native.
-                    config.MapWeatherId = inherited.MapWeatherId;
-                    config.MapWeatherDonor = inherited.MapWeatherDonor;
-                    config.MapWeatherForced = inherited.MapWeatherForced;
-                    mapSettings.WeatherForced = inherited.MapWeatherForced;
-                    stateCapture.MapState.TimeForced = inherited.MapTimeForced;
-                    stateCapture.MapState.EorzeaHour = inherited.MapEorzeaHour;
-                    stateCapture.MapState.EorzeaMinute = inherited.MapEorzeaMinute;
-                    stateCapture.MapState.BgmId = inherited.MapBgmId;
-                    stateCapture.MapState.RemoveNpcs = inherited.MapRemoveNpcs;
-                    stateCapture.MapState.HideQuestSigns = inherited.MapHideQuestSigns;
-                    stateCapture.MapState.Epoch = inherited.MapStateEpoch;   // continue the sequence, don't restart
-                    log.Information("[HMSync] Inherited map-state on host promotion (epoch " + inherited.MapStateEpoch + ").");
-                }
+                if (inherited != null) mapControl.InheritHostState(inherited);
                 relay.IsHost = true;
-                chat.Print("[HMSync] You are now the host. Use /hms load to change zones.");
+                chat.Print("[HMSync] 你现在是房主，可以用 /hms load 切换地图。");
             }
             else
             {
@@ -5738,8 +2625,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
                     // Also clear our own weather change-guard: ForceMapStateReapply only re-opens the epoch gate; the
                     // (weather,donor) latch inside ApplyMapState is separate, so without this the new host's first
                     // broadcast could be skipped if its (weather,donor) happens to match our stale latch.
-                    lastAppliedPeerWeather = -1;
-                    lastAppliedPeerDonor = uint.MaxValue;
+                    mapControl.ResetWeatherLatch();
                     log.Information("[HMSync] Demoted from host on transfer - now a guest, mirroring the new host (epoch relinquished).");
                 }
 
@@ -5754,7 +2640,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
                         break;
                     }
                 }
-                chat.Print("[HMSync] Host transferred to " + hostName + ".");
+                chat.Print("[HMSync] 房主已转给 " + hostName + "。");
             }
         });
     }
@@ -5777,12 +2663,12 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             if (relay.IsHost)
             {
                 ui.SetStatus("Hosting");
-                chat.Print("[HMSync] Lobby open. Gather your party, then load a zone to start the scene.");
+                chat.Print("[HMSync] 房间已开启。等成员到齐后加载地图即可开始。");
             }
             else
             {
                 ui.SetStatus("Joined");
-                chat.Print("[HMSync] Joined. Waiting for the host to load a zone.");
+                chat.Print("[HMSync] 已加入，等待房主加载地图。");
             }
 
             // S327: no positional pairing here anymore. The old code walked the object table and paired the Nth nearby
@@ -5796,7 +2682,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             if (data.CurrentZoneId > 0)
             {
                 var zoneName = zoneLoad.GetZoneName(data.CurrentZoneId);
-                chat.Print("[HMSync] Auto-loading zone: " + zoneName);
+                chat.Print("[HMSync] 正在自动加载地图：" + zoneName);
 
                 var peerIndices = stateApply.GetPeerObjectIndices();
                 zoneLoad.LoadZone(data.CurrentZoneId, peerIndices,
@@ -5807,9 +2693,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
                 // ApplyMapState stores the values but SKIPS the live write (gated on IsZoneLoaded) yet still marks the
                 // epoch consumed, so it never re-fires once loaded → the joiner is stuck on the real zone's weather
                 // (None/atmospheric) and clock. The mid-session host-load path already did this; the JOIN path didn't.
-                guestMapReapplyCountdown = 120;
-                lastAppliedPeerBgm = 0;   // new zone → let its BGM re-apply fresh, not stale
-                lastAppliedPeerWeather = -1; lastAppliedPeerDonor = uint.MaxValue;   // b184: and its graft (weather,donor)
+                mapControl.ArmGuestReapply();   // also clears the BGM / graft latches for the new zone
 
                 ui.SetStatus("Zone: " + zoneName);
             }
@@ -5841,7 +2725,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             // Print the REAL name - the stage name for a cutscene (the donor's GetZoneName was the "Ingleside Apartment"
             // lie), the territory name otherwise.
             string zoneName = isStage && data.StageName.Length > 0 ? data.StageName : zoneLoad.GetZoneName(data.TerritoryId);
-            chat.Print("[HMSync] Host loading zone: " + zoneName);
+            chat.Print("[HMSync] 房主正在加载地图：" + zoneName);
 
             // Guest goes synthetic before loading the host's zone - same filter-first-then-load invariant as the host.
             if (!EngageSyntheticSession()) return;
@@ -5870,10 +2754,8 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             // S327j: the guest just loaded a fresh map. Force the host's current map-state (esp. a HELD time) to
             // re-apply on the next transform - otherwise the new map runs on the real clock until the host next edits
             // time. Deferred a little so the apply lands after the load settles.
-            guestMapReapplyCountdown = 120;
-            lastAppliedPeerBgm = 0;   // S327l: new zone → clear BGM tracking so its music re-applies fresh (not stale)
-            lastAppliedPeerWeather = -1; lastAppliedPeerDonor = uint.MaxValue;   // b184: same for the graft-engage latch
-            ArmMapReveal();           // v0.7.448: guest reveals its own HUD fog for the loaded map (local; restored on exit)
+            mapControl.ArmGuestReapply();   // S327l / b184: also clears the BGM / graft latches for the new zone
+            mapReveal.Arm();           // v0.7.448: guest reveals its own HUD fog for the loaded map (local; restored on exit)
 
             ui.SetStatus("Zone: " + zoneName);
         });
@@ -5883,7 +2765,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
     {
         RunOnMainThread(() =>
         {
-            chat.Print("[HMSync] Host ended the session.");
+            chat.Print("[HMSync] 房主结束了会话。");
             DoLeaveInternal(silent: true);
             ui.SetStatus("Session ended by host");
         });
@@ -5917,10 +2799,10 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             if (!ThrottleJustAnnounced)
             {
                 if (hardThrottle)
-                    chat.PrintError("[HMSync] Disconnected - the relay throttled this connection for excessive traffic. " +
-                                    "You can reconnect when ready.");
+                    chat.PrintError("[HMSync] 已断开：流量过大，中继限制了这个连接。" +
+                                    "准备好后可以重新连接。");
                 else
-                    chat.Print("[HMSync] Lost connection to relay.");
+                    chat.Print("[HMSync] 与中继的连接已断开。");
             }
             // S193: a hard disconnect must still clear every imposed peer state, or mounts (and
             // future transients) leak - the puppets are still in our local object table even
@@ -5970,7 +2852,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         reconnectPassword = relay.CurrentPassword;
         relay.Reconnecting = true;
         reconnectCts = new System.Threading.CancellationTokenSource();
-        chat.Print("[HMSync] Lost connection to relay - reconnecting…");
+        chat.Print("[HMSync] 与中继的连接已断开，正在重连…");
         ui.SetStatus("Reconnecting…");
         log.Information("[HMSync] [RECONNECT] abnormal drop - rejoining room " + roomId[..Math.Min(6, roomId.Length)] +
             " as " + (reconnectWasHost ? "host" : "peer") + " (window " + ReconnectWindowSecs + "s)");
@@ -6021,7 +2903,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         {
             if (!relay.Reconnecting) return;
             log.Information("[HMSync] [RECONNECT] gave up after " + ReconnectWindowSecs + "s");
-            chat.Print("[HMSync] Couldn't reconnect to the relay - the session has ended.");
+            chat.Print("[HMSync] 无法重新连接中继，会话已结束。");
             DoLeaveInternal(silent: true);
             ui.SetStatus("Disconnected");
         });
@@ -6048,7 +2930,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
                 // Terminal (WrongPassword, Banned, Kicked, NotHosting, a peer's RoomNotFound, ...): end the session the
                 // normal way; DoLeaveInternal ends the reconnect.
                 log.Information("[HMSync] [RECONNECT] terminal refusal (" + code + ")");
-                chat.Print("[HMSync] Couldn't rejoin the session: " + msg);
+                chat.Print("[HMSync] 无法重新加入会话：" + msg);
                 DoLeaveInternal(silent: true);
                 ui.SetStatus("");
                 return true;
@@ -6070,15 +2952,15 @@ public sealed class HMSyncPlugin : IDalamudPlugin
         {
             ui.SetStatus("Hosting");
             chat.Print(rehosted
-                ? "[HMSync] Reconnected. The old room had ended, so you're hosting a fresh one with the same password."
-                : "[HMSync] Reconnected.");
+                ? "[HMSync] 已重新连接。原房间已经结束，已用同一个密码为你重新开房。"
+                : "[HMSync] 已重新连接。");
         }
         else
         {
             ui.SetStatus("Joined");
             chat.Print(wasHost
-                ? "[HMSync] Reconnected. Another member took over as host while you were away."
-                : "[HMSync] Reconnected.");
+                ? "[HMSync] 已重新连接。你断线期间，房主已由其他成员接任。"
+                : "[HMSync] 已重新连接。");
         }
     }
 
@@ -6102,8 +2984,8 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             ui.NoteThrottled();
             if ((DateTime.UtcNow - lastThrottleChatPrint).TotalSeconds < 30) return;
             lastThrottleChatPrint = DateTime.UtcNow;
-            chat.Print("[HMSync] The relay is throttling this connection - some updates are being dropped. " +
-                       "The session continues; this clears on its own.");
+            chat.Print("[HMSync] 中继正在限制这个连接的流量，部分同步数据被丢弃。" +
+                       "会话不受影响，稍后会自动恢复。");
         });
     }
 
@@ -6117,19 +2999,19 @@ public sealed class HMSyncPlugin : IDalamudPlugin
             // now lives in HMSyncWireTypes.cs alongside WireKind, so a code added on one side is visible on the other.
             string msg = code switch
             {
-                HMSync.Wire.ErrCode.RoomNotFound   => "That room has ended.",
-                HMSync.Wire.ErrCode.NotHosting     => "No one nearby is hosting a room - you must be in visual range of the host.",
-                HMSync.Wire.ErrCode.RoomFull       => "That room is full.",
-                HMSync.Wire.ErrCode.NotHost        => "Only the host can do that.",
-                HMSync.Wire.ErrCode.Kicked         => "You were removed from the room.",
-                HMSync.Wire.ErrCode.Banned         => "You have been removed from this room.",
-                HMSync.Wire.ErrCode.WrongPassword  => "Incorrect room password.",
-                HMSync.Wire.ErrCode.AlreadyHosting => "You already host a live room - leave it first.",
+                HMSync.Wire.ErrCode.RoomNotFound   => "该房间已经结束。",
+                HMSync.Wire.ErrCode.NotHosting     => "附近没有人在开房，需要在房主的可视范围内。",
+                HMSync.Wire.ErrCode.RoomFull       => "房间已满。",
+                HMSync.Wire.ErrCode.NotHost        => "只有房主可以执行此操作。",
+                HMSync.Wire.ErrCode.Kicked         => "你已被移出房间。",
+                HMSync.Wire.ErrCode.Banned         => "你已被移出这个房间，无法再加入。",
+                HMSync.Wire.ErrCode.WrongPassword  => "房间密码错误。",
+                HMSync.Wire.ErrCode.AlreadyHosting => "你已经在主持一个房间，请先离开。",
                 // HARD throttle: the relay closes the socket immediately after this. Distinct from the SOFT tier
                 // (WireKind.RateLimited 0x08), which is advisory and leaves the session running.
-                HMSync.Wire.ErrCode.RateLimited    => "The relay is throttling this connection for excessive traffic - " +
-                                                     "the session has ended. You can reconnect when ready.",
-                _ => string.IsNullOrEmpty(relayMsg) ? "Relay error." : relayMsg,
+                HMSync.Wire.ErrCode.RateLimited    => "流量过大，中继限制了这个连接，" +
+                                                     "会话已结束。准备好后可以重新连接。",
+                _ => string.IsNullOrEmpty(relayMsg) ? "中继出错。" : relayMsg,
             };
             // b285: during an auto-reconnect a refusal is an attempt outcome, not a session end (Q-0027 spec 2.3).
             if (relay.Reconnecting && HandleReconnectError(code, msg)) return;
@@ -6171,6 +3053,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
 
     public void Dispose()
     {
+        mapControl.Flush();
         disposed = true;
         pendingEx6Load = false;
         framework.Update -= OnFrameworkUpdate;
@@ -6198,7 +3081,7 @@ public sealed class HMSyncPlugin : IDalamudPlugin
 
         // v0.7.448: restore any auto-revealed maps on plugin unload too (graceful disable mid-session). The
         // crash-recovery file would catch this on next load regardless, but sanitising here cleans up now.
-        try { SanitiseRevealedMaps(); } catch (Exception ex) { log.Warning("[HMSync] map-reveal sanitise on dispose failed: " + ex.Message); }
+        try { mapReveal.Dispose(); } catch (Exception ex) { log.Warning("[HMSync] map-reveal sanitise on dispose failed: " + ex.Message); }
 
         try { dressing.Dispose(); } catch (Exception ex) { log.Warning("[HMSync] dressing dispose failed: " + ex.Message); }   // b260: before the revert unloads the scene
 

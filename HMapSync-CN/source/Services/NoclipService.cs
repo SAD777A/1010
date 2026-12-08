@@ -16,7 +16,7 @@ namespace HMSync.Services;
 /// 1. Flight (/hms fly) - hooks IsFlightProhibited, game-native smooth flight.
 ///    Respects collision. Jump to enter flight, WASD to move.
 ///
-/// 2. Free flight (/hms noclip, shown as 自由飞行) - the plugin owns the character's position. Ignores every
+/// 2. Free flight (/hms noclip, shown as 穿墙) - the plugin owns the character's position. Ignores every
 ///    collider (walls, invisible boundaries, ceilings, floors) and gravity: you hover where you stop.
 ///    Movement is camera-relative (W flies where the camera looks once the pitch is past a small dead zone),
 ///    Space up, Shift down, with eased acceleration and frame-rate independent speed.
@@ -129,6 +129,9 @@ public unsafe class NoclipService : IDisposable
     // next frame) and write that much higher, so the rendered position stays on flyPos.
     private Vector3 lastWritten;
     private float sagComp;
+    // 交给浮空地板时剩余的落地帧数（见 HandOffToFloor），0 = 正常穿墙。
+    private int landingFrames;
+    private const int HandOffFrames = 8;
     private float prevDt;
     // 钩子连续多少帧没送来输入就改读键盘（约 0.1 秒），以及本次开启是否已记录过诊断日志。
     private const int HookStaleFrames = 6;
@@ -324,9 +327,22 @@ public unsafe class NoclipService : IDisposable
         flyAnchored = true;
     }
 
+    /// <summary>
+    /// 把穿墙交给浮空地板。穿墙期间游戏一直以为角色在下落，下落速度越积越大（见 sagComp），直接关掉再铺地板，
+    /// 角色会带着这股速度嵌进很薄的地板里卡住。这里先停掉移动输入，原地再写几帧位置：地板这时已铺在脚下，
+    /// 游戏每帧的下落步正好落在地板上，落地后下落状态被清掉，然后才真正关闭穿墙。
+    /// </summary>
+    public void HandOffToFloor()
+    {
+        if (!NoclipActive || landingFrames > 0) return;
+        landingFrames = HandOffFrames;
+        flyVel = Vector3.Zero;
+    }
+
     private void StopNoclip()
     {
         NoclipActive = false;
+        landingFrames = 0;
         framework.Update -= OnNoclipUpdate;
         flyVel = Vector3.Zero;
         flyAnchored = false;
@@ -377,6 +393,15 @@ public unsafe class NoclipService : IDisposable
                 }
             }
             prevDt = dt;
+
+            if (landingFrames > 0)
+            {
+                // 交接中：不读输入，停在原地，让游戏的下落步落到脚下的地板上（见 HandOffToFloor）。
+                lastWritten = new Vector3(flyPos.X, flyPos.Y + sagComp, flyPos.Z);
+                native->SetPosition(lastWritten.X, lastWritten.Y, lastWritten.Z);
+                if (--landingFrames == 0) StopNoclip();
+                return;
+            }
 
             // ── Input ──
             bool focus = GameHasFocus();

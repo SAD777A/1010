@@ -1198,16 +1198,16 @@ public class StateApplyService : IDisposable
             {
                 state.ProtocolWarned = true;
                 var who = peerInfos.TryGetValue(peerId, out var pi) && !string.IsNullOrEmpty(pi.CharacterName)
-                    ? pi.CharacterName : "A peer";
+                    ? pi.CharacterName : "一位成员";
                 // Directional guidance: tell the user WHICH side is behind so the fix is obvious. The wire is
                 // incompatible either way (the frame can't be applied), so the peer isn't synced - but knowing whether
                 // to update yourself or nudge them is the actionable part. Both should be on the latest build.
                 string direction = transform.Protocol < SyncProtocol.Version
-                    ? who + " is on an OLDER HMSync version (their protocol v" + transform.Protocol +
-                      ", yours v" + SyncProtocol.Version + ") - they need to update."
-                    : who + " is on a NEWER HMSync version (their protocol v" + transform.Protocol +
-                      ", yours v" + SyncProtocol.Version + ") - you need to update.";
-                var msg = "[HMSync] " + direction + " They won't be synced until everyone's on the latest build.";
+                    ? who + " 的 HMSync 版本较旧（对方协议 v" + transform.Protocol +
+                      "，你的 v" + SyncProtocol.Version + "），需要对方更新。"
+                    : who + " 的 HMSync 版本较新（对方协议 v" + transform.Protocol +
+                      "，你的 v" + SyncProtocol.Version + "），需要你更新。";
+                var msg = "[HMSync] " + direction + "大家都更新到最新版之前，对方不会被同步。";
                 log.Warning(msg);
                 // OnTransformReceived runs on the relay thread; bounce the chat print to the framework thread.
                 _ = framework.RunOnFrameworkThread(() => Notify?.Invoke(msg));

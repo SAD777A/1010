@@ -310,6 +310,9 @@ public class HMSyncConfig : IPluginConfiguration
     public bool UseVelvetRoseTheme { get; set; } = true;
     public bool VelvetRoseAccentMigrated { get; set; } = false;
 
+    // 主窗口精简模式：标题栏「-」收起后只显示常用操作（移动/外观、天气时间、置顶收藏与最近地图），下次打开保持。
+    public bool CompactMode { get; set; } = false;
+
     // 旧版默认的金色主色迁移为柔雾玫瑰粉，只执行一次；用户自己选过的其他颜色保持不变。
     public void MigrateVelvetRoseDefault()
     {
