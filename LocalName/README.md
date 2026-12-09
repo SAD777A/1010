@@ -14,6 +14,10 @@ https://raw.githubusercontent.com/SAD777A/1010/main/pluginmaster.json
 
 ## 更新日志
 
+### 0.6.2.2
+
+- 未安装 SyncName 时，「云同步」分页会介绍它的功能，并说明在插件安装器中搜索 SyncName 安装；国际服会提示 SyncName 暂不支持。
+
 ### 0.6.2.1
 
 - 新增顶部「云同步」独立分页，安装 SyncName 后直接在此管理云同步。
