@@ -14,7 +14,7 @@
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Platforms>x64</Platforms>
-    <Version>1.0.9.1</Version>
+    <Version>1.0.9.2</Version>
 
     <!--
       HDMT testing-identity gate. A Debug build (what runs locally as a dev plugin) defines
@@ -42,9 +42,9 @@
     <Name>HDM-CN</Name>
     <InternalName>HDM</InternalName>
     <Author>The Enceladeum, modified by 1010</Author>
-    <AssemblyVersion>1.0.9.1</AssemblyVersion>
+    <AssemblyVersion>1.0.9.2</AssemblyVersion>
     <Punchline>国服适配版：自由幻化任意怪物/Boss/NPC外观，生成可操控傀儡与动作演出，可与 HMapSync-CN 联机同步。</Punchline>
-    <Description>HDM（作者 The Enceladeum，上游 1.0.9.0）的国服适配修改版：国服中文怪物与技能名、中英双语检索、全界面汉化、柔雾玫瑰黑粉皮肤、怪物/Boss/人形NPC外观幻化与傀儡生成、全种族通用姿势与舞台演出，可与 HMapSync-CN 房间同步。仅支持国服，请勿与原版 HDM 同时启用。AGPL-3.0，源码随包发布在同一仓库。</Description>
+    <Description>HDM（作者 The Enceladeum，上游 1.0.9.1）的国服适配修改版：国服中文怪物与技能名、中英双语检索、全界面汉化、柔雾玫瑰黑粉皮肤、怪物/Boss/人形NPC外观幻化与傀儡生成、全种族通用姿势与舞台演出，可与 HMapSync-CN 房间同步。仅支持国服，请勿与原版 HDM 同时启用。AGPL-3.0，源码随包发布在同一仓库。</Description>
     <RepoUrl>https://github.com/SAD777A/1010/tree/main/HDM-CN</RepoUrl>
     <IconUrl>https://raw.githubusercontent.com/Enceladeum/HDM/main/images/icon.png</IconUrl>
     <Tags>disguise;mob;monster;transform;roleplay;dm;event</Tags>

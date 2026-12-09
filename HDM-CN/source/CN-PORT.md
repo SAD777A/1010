@@ -1,6 +1,6 @@
-# HDM 国服移植说明（HDM-CN 1.0.9.1）
+# HDM 国服移植说明（HDM-CN 1.0.9.2）
 
-基于上游 HDM 1.0.9.0（The Enceladeum，提交 765b0d9），适配国服客户端。插件显示名为 `HDM-CN`，`InternalName` 仍为 `HDM`，所以配置文件沿用原版；请勿与原版 HDM 同时启用。
+基于上游 HDM 1.0.9.1（The Enceladeum，提交 85492fb），适配国服客户端。插件显示名为 `HDM-CN`，`InternalName` 仍为 `HDM`，所以配置文件沿用原版；请勿与原版 HDM 同时启用。
 
 ## 许可证与源码
 
@@ -10,6 +10,11 @@
 
 - `Directory.Build.props` 与 HMapSync-CN 相同，把 `DALAMUD_HOME` 指向 `%APPDATA%\XIVLauncherCN\addon\Hooks\dev`，引用国服 Dalamud / FFXIVClientStructs / Lumina。
 - `dotnet build -c Release`，输出 `bin\Release\HDM.dll`。
+
+## 1.0.9.2 同步上游
+
+- 合并上游 1.0.9.1（`85492fb`，refitted poses load every time）：缓存命中时，跨体型重定向（refit）这一步可能比借用动画的交接先完成；它当时看不到交换表，就直接退出，于是重定向生成的姿势全都没交给 Penumbra（例如“保持倒地”失效）。现在两次交接共用同一张交换表，先后顺序不再有影响；交接和进度提示也各自用 try/catch 包住了。
+- 上游这次也把版本号定为 1.0.9.1，与国服版重名，所以国服版顺延为 1.0.9.2。
 
 ## 1.0.9.1 移植内容
 
