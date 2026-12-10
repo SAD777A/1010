@@ -17,7 +17,7 @@ S 级恶名精英自动触发的 Dalamud 插件。一个安装包同时支持国
 ## 依赖
 
 - [vnavmesh](https://github.com/AtmoOmen/ffxiv_navmesh-cn)：寻路（必需）。
-- [Lifestream](https://github.com/NightmareXIV/Lifestream)：换线、跨服，以及龙堡内陆低地经田园郡城内以太水晶网出城（必需；跨服也可选 DailyRoutines 快速跨服模块作为备选）。
+- [Lifestream](https://github.com/NightmareXIV/Lifestream)：换线、跨服、住宅区补买时用小水晶传到商业区，以及龙堡内陆低地经田园郡城内以太水晶网出城（必需；跨服也可选 DailyRoutines 快速跨服模块作为备选）。
 - 战斗循环插件：排点打 B、击杀计数、清宝箱怪时负责输出（插件只找怪、靠近、选中和开怪）。可以填开怪指令、开始 / 关闭指令，或直接选 BossMod / BossMod Reborn 的预设。
 - [Artisan](https://github.com/PunishXIV/Artisan)：只有制作类（阿提卡斯）需要。
 - 采集、钓鱼、藏宝图由插件自己完成，不需要 GatherBuddy Reborn、MissFisher 或额外挖宝插件。
@@ -61,7 +61,7 @@ S 级恶名精英自动触发的 Dalamud 插件。一个安装包同时支持国
 补充说明：
 
 - 舍弃用的道具要同时打开“允许舍弃道具”和“自动补买”。
-- 住宅区默认去第一个以太之光已解锁的住宅区，也可指定海雾村、薰衣草苗圃或高脚孤丘。
+- 住宅区默认去第一个以太之光已解锁的住宅区，也可指定海雾村、薰衣草苗圃或高脚孤丘。海雾村和薰衣草苗圃进去后先用小水晶传到商业区再走到商人，远了会骑坐骑。
 - 运行期间会暂停 YesAlready，确认框由插件自己点。
 
 ## 测试
