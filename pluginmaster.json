@@ -1,10 +1,10 @@
 [
   {
     "Author": "1010",
-    "Name": "本地改名 LocalName",
+    "Name": "LocalName",
     "InternalName": "LocalName",
-    "AssemblyVersion": "0.6.2.2",
-    "Changelog": "云同步分页：未安装 SyncName 时介绍其功能并提示安装方式（SyncName 仅支持国服）。",
+    "AssemblyVersion": "0.6.3.0",
+    "Changelog": "全新精简 5 页设置界面（顶部固定预览、三列特效选择器悬停试看、装饰单部位编辑、NPC 紧凑编辑器）；新增 13 种颜色特效与 11 种文字动画，支持自定义光影颜色与部队后缀显示括号开关；优化界面文本替换扫描性能，大幅降低站街主线程占用；插件名称统一为 LocalName。",
     "Description": "一个修改本地名字等显示的小玩具，并添加了一些特效",
     "Punchline": "一个修改本地名字等显示的小玩具，并添加了一些特效",
     "ApplicableVersion": "any",
