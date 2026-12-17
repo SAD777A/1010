@@ -164,8 +164,8 @@
     "Author": "1010",
     "Name": "ReplaySanitizer",
     "InternalName": "ReplaySanitizer",
-    "AssemblyVersion": "0.3.1.0",
-    "Changelog": "0.3.1.0：修复 ARR 自动录制的原件被误标为「已脱敏」、无法勾选批量的问题；列表与路径中遮蔽录像槽文件名里的 CID。0.3.0.0：新增批量脱敏、按文件头区分原件与已脱敏、输出文件名加入副本名。",
+    "AssemblyVersion": "0.3.2.0",
+    "Changelog": "0.3.2.0：排错输出改用专用文件头时间，改名后也不会被标成已脱敏；修复只由陌生人发起的倒数、与已知队员交错的陌生队员可能漏脱敏的问题；批量与单份执行前核对文件是否在勾选或载入后被新录像覆盖。本插件只负责脱敏，不负责版本或 opcode 转换。0.3.1.0：修复 ARR 自动录制的原件被误标为「已脱敏」、无法勾选批量的问题；列表与路径中遮蔽录像槽文件名里的 CID。0.3.0.0：新增批量脱敏、按文件头区分原件与已脱敏、输出文件名加入副本名。",
     "Description": "选择 A Realm Recorded 8 人高难录像（.dat，支持勾选批量处理），查看只读隐私体检并一键脱敏输出新文件。纯 C# 原生离线处理，不联网、不注入游戏内存、不修改原文件、拒绝覆盖已有文件，回扫发现任何残留时安全中止不落盘。国服 / 国际服双服通用，命令 /rsan。MIT 开源。",
     "Punchline": "离线脱敏 ARR 8 人高难录像里的玩家身份，方便安全分享。",
     "ApplicableVersion": "any",
@@ -184,6 +184,6 @@
     "DownloadLinkInstall": "https://raw.githubusercontent.com/SAD777A/1010/main/ReplaySanitizer/ReplaySanitizer.zip",
     "DownloadLinkUpdate": "https://raw.githubusercontent.com/SAD777A/1010/main/ReplaySanitizer/ReplaySanitizer.zip",
     "DownloadLinkTesting": "https://raw.githubusercontent.com/SAD777A/1010/main/ReplaySanitizer/ReplaySanitizer.zip",
-    "LastUpdate": 1797480856
+    "LastUpdate": 1797482777
   }
 ]
