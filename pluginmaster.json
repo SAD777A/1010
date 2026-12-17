@@ -164,9 +164,9 @@
     "Author": "1010",
     "Name": "ReplaySanitizer",
     "InternalName": "ReplaySanitizer",
-    "AssemblyVersion": "0.2.0.0",
-    "Changelog": "0.2.0.0：首个公开开源版本（纯 C# 原生，国服 / 国际服双服通用，API 15）。支持自动定位录像目录、只读隐私体检、推荐分享 / 极致匿名 / 仅脱身份三档脱敏、同职业编号与 8 色高对比分色、倒计时等事件包 WorldId 脱敏及 fail-closed 全文件回扫，绝不修改原文件。",
-    "Description": "选择一份 A Realm Recorded 8 人高难录像（.dat），查看只读隐私体检并一键脱敏输出新文件。纯 C# 原生离线处理，不联网、不注入游戏内存、不修改原文件、拒绝覆盖已有文件，回扫发现任何残留时安全中止不落盘。国服 / 国际服双服通用，命令 /rsan。MIT 开源。",
+    "AssemblyVersion": "0.3.0.0",
+    "Changelog": "0.3.0.0：新增批量脱敏（勾选、全选当前筛选、多选导入，确认后逐份处理，失败隔离、同名跳过、可取消与重试）；原件 / 已脱敏改按文件头区分，新增「疑似原件」提示与三视图列表；输出文件名加入副本名（sanitized_副本名_档位_哈希.dat）。",
+    "Description": "选择 A Realm Recorded 8 人高难录像（.dat，支持勾选批量处理），查看只读隐私体检并一键脱敏输出新文件。纯 C# 原生离线处理，不联网、不注入游戏内存、不修改原文件、拒绝覆盖已有文件，回扫发现任何残留时安全中止不落盘。国服 / 国际服双服通用，命令 /rsan。MIT 开源。",
     "Punchline": "离线脱敏 ARR 8 人高难录像里的玩家身份，方便安全分享。",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
@@ -184,6 +184,6 @@
     "DownloadLinkInstall": "https://raw.githubusercontent.com/SAD777A/1010/main/ReplaySanitizer/ReplaySanitizer.zip",
     "DownloadLinkUpdate": "https://raw.githubusercontent.com/SAD777A/1010/main/ReplaySanitizer/ReplaySanitizer.zip",
     "DownloadLinkTesting": "https://raw.githubusercontent.com/SAD777A/1010/main/ReplaySanitizer/ReplaySanitizer.zip",
-    "LastUpdate": 1797329875
+    "LastUpdate": 1797476641
   }
 ]

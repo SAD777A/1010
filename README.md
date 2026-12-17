@@ -20,7 +20,7 @@ https://raw.githubusercontent.com/SAD777A/1010/main/pluginmaster.json
 | **本地改名 LocalName（API16）** | 国际服测试分支（API 16） | `/localname` | 仅适配卫月 API 16 的 LocalName 独立版，首次启动自动导入原有设置。 | [详情](LocalNameAPI16/README.md) |
 | **HMapSync-CN** | 国服为主（API 15，开发中） | `/hms` | 基于 HMapSync 修改的本地场景探索与拍照工具，支持自由加载全游戏地图与过场场景，提供中文场景名、拍照收藏夹与分享码、天气 / 灯光 / 副本机关控制。不能与原版同时启用。 | [详情](HMapSync-CN/README.md) |
 | **B怪猎手 MarkHunter** | 仅国服（API 15） | `/markhunter` | 自动刷 B 级恶名精英，支持「刷数量」和「刷种类」两种成就模式，沿刷新点飞行巡逻并落地开怪（需搭配 vnavmesh 与战斗循环插件）。 | [详情](MarkHunter/README.md) |
-| **ReplaySanitizer** | 国服 / 国际服（API 15） | `/rsan` | A Realm Recorded 8 人高难录像（`.dat`）纯离线隐私脱敏工具。支持自动探测封包与双服录像目录、只读隐私体检、三档脱敏、同职业编号与 8 色分色、fail-closed 全文件回扫（MIT 开源）。 | [详情](ReplaySanitizer/README.md) · [源码](https://github.com/SAD777A/ReplaySanitizer) |
+| **ReplaySanitizer** | 国服 / 国际服（API 15） | `/rsan` | A Realm Recorded 8 人高难录像（`.dat`）纯离线隐私脱敏工具。支持自动探测封包与双服录像目录、只读隐私体检、三档脱敏与批量脱敏、同职业编号与 8 色分色、fail-closed 全文件回扫（MIT 开源）。 | [详情](ReplaySanitizer/README.md) · [源码](https://github.com/SAD777A/ReplaySanitizer) |
 
 ## 其他
 
