@@ -5,6 +5,15 @@ FFXIV 便携虚拟摄影棚插件（零 Penumbra / 外部 Mod 依赖，国服 / 
 - **开源源码与详细文档**：<https://github.com/SAD777A/PrismStage>（GPL-3.0）
 - **命令**：`/prismstage` 或 `/pstage`（支持 `on` / `off` / `toggle`）
 
+
+## 实机效果对比
+
+| 开启前（任意实景地图） | 开启后（原地一键展开 PrismStage 纯色棚） |
+| :---: | :---: |
+| ![VFX 特效开启前](https://raw.githubusercontent.com/SAD777A/PrismStage/main/docs/images/showcase-vfx-before.jpg) | ![VFX 特效开启后](https://raw.githubusercontent.com/SAD777A/PrismStage/main/docs/images/showcase-vfx-after.jpg) |
+| ![半透明 Mod 开启前](https://raw.githubusercontent.com/SAD777A/PrismStage/main/docs/images/showcase-rift-before.jpg) | ![半透明 Mod 开启后](https://raw.githubusercontent.com/SAD777A/PrismStage/main/docs/images/showcase-rift-after.jpg) |
+
+> 上图展示 `BaseLower (3)` 完整保留脚底魔法阵与悬浮星环特效；下图展示 `InWater (4)` 同时保留半透明材质 Mod（次元裂缝、尾毛、光环与羽毛）。
 ## 功能简介
 
 1. **任意地图 & GPose 一键出棚**：通过内存合成原生 AVFX 3D 网格，无需切进专门地图，原地即可拉出纯色摄影棚，支持大世界 ↔ GPose 无缝衔接与 `Scroll Lock` 隐藏 UI 拍照。
