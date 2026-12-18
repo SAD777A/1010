@@ -1,0 +1,23 @@
+# PrismStage
+
+FFXIV 便携虚拟摄影棚插件（零 Penumbra / 外部 Mod 依赖，国服 / 国际服双服通用，Dalamud API 15）。
+
+- **开源源码与详细文档**：<https://github.com/SAD777A/PrismStage>（GPL-3.0）
+- **命令**：`/prismstage` 或 `/pstage`（支持 `on` / `off` / `toggle`）
+
+## 功能简介
+
+1. **任意地图 & GPose 一键出棚**：通过内存合成原生 AVFX 3D 网格，无需切进专门地图，原地即可拉出纯色摄影棚，支持大世界 ↔ GPose 无缝衔接与 `Scroll Lock` 隐藏 UI 拍照。
+2. **纯色绿幕 / 白棚 / 黑棚**：内置绿幕、纯蓝、纯白、纯黑、中灰、洋红 6 组一键预设 + RGB 拾色器 + 亮度压制滑块（压低亮度可有效避免游戏自带 Bloom 泛光溢色到人物边缘）与不透明度调节。
+3. **三种 3D 形态随时切**：
+   - **封闭立方体（Cube）**：360° 包住角色，可选是否包含地板面；
+   - **封闭球体（Sphere）**：无墙角折线，任意转镜头背后均为纯色；
+   - **平面幕布（Plane）**：自由摆放与俯仰倾斜，支持双面可见与「一键放到角色身后 3m」。
+4. **技能特效与半透明 Mod 兼容**：
+   - **特效底层 `BaseLower (3)`**（默认）：保留技能粒子与光效在幕布前方，且不影响场景曝光；
+   - **半透明 Mod 兼容 `InWater (4)`**：可同时保留开启 `EnableTranslucency` 的半透明材质 Mod（如薄纱、次元裂缝等）与技能特效（建议在 GPose 内开启手动亮度锁定曝光）。
+5. **安全清理**：切图、普通过场动画、登出及卸载插件时自动清理，无残留。
+
+## 致谢
+
+思路与技术参考了 [MnFeN/Simulant（仿生石）](https://github.com/MnFeN/Simulant)（GPL-3.0）、[0ceal0t/Dalamud-VFXEditor](https://github.com/0ceal0t/Dalamud-VFXEditor)（MIT）与 [Etheirys/Brio](https://github.com/Etheirys/Brio)（MIT）。

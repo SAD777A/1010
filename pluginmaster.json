@@ -185,5 +185,33 @@
     "DownloadLinkUpdate": "https://raw.githubusercontent.com/SAD777A/1010/main/ReplaySanitizer/ReplaySanitizer.zip",
     "DownloadLinkTesting": "https://raw.githubusercontent.com/SAD777A/1010/main/ReplaySanitizer/ReplaySanitizer.zip",
     "LastUpdate": 1797482777
+  },
+  {
+    "Author": "1010",
+    "Name": "PrismStage",
+    "InternalName": "PrismStage",
+    "AssemblyVersion": "0.1.2.0",
+    "Changelog": "0.1.2.0：首个公开版本（GPL-3.0 开源）。零 Penumbra / 外部 Mod 依赖，在任意地图与 GPose 一键生成纯色绿幕 / 白棚 / 黑棚（封闭立方体、封闭球体、平面幕布）；支持亮度压 Bloom、BaseLower(3)+SKO=-80 保留技能特效、InWater(4) 兼容半透明材质 Mod（如次元裂缝、薄纱）、GPose 无缝衔接与窗口常驻显示，切图/过场/登出自动清理。",
+    "Description": "零 Penumbra / 外部 Mod 依赖的 FFXIV 便携虚拟摄影棚插件。通过内存合成原生 AVFX 3D 网格，在任意地图与 GPose 中快速生成封闭立方体、球体或平面纯色幕布，支持实时调色与亮度压 Bloom、原生保留技能特效、InWater(4) 半透明 Mod 兼容层及隐藏 HUD 截图。国服 / 国际服双服通用，命令 /prismstage 或 /pstage。GPL-3.0 开源。",
+    "Punchline": "在任意地图与 GPose 一键生成纯色绿幕/白棚，原生保留技能特效与半透明 Mod。",
+    "ApplicableVersion": "any",
+    "DalamudApiLevel": 15,
+    "LoadPriority": 0,
+    "Tags": [
+      "gpose",
+      "greenscreen",
+      "studio",
+      "photo",
+      "vfx"
+    ],
+    "CategoryTags": [
+      "utility"
+    ],
+    "CanUnloadAsync": false,
+    "RepoUrl": "https://github.com/SAD777A/PrismStage",
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/SAD777A/1010/main/PrismStage/PrismStage.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/SAD777A/1010/main/PrismStage/PrismStage.zip",
+    "DownloadLinkTesting": "https://raw.githubusercontent.com/SAD777A/1010/main/PrismStage/PrismStage.zip",
+    "LastUpdate": 1797592950
   }
 ]
