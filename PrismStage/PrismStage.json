@@ -2,12 +2,12 @@
   "Author": "1010",
   "Name": "PrismStage",
   "InternalName": "PrismStage",
-  "AssemblyVersion": "0.1.2.0",
+  "AssemblyVersion": "0.2.0.0",
   "DalamudApiLevel": 15,
   "ApplicableVersion": "any",
   "RepoUrl": "https://github.com/SAD777A/PrismStage",
-  "Punchline": "在任意地图与 GPose 一键生成纯色绿幕/白棚，原生保留技能特效。",
-  "Description": "零 Penumbra / 外部 Mod 依赖的 FFXIV 便携虚拟摄影棚插件。通过内存合成原生 AVFX 3D 网格，在任意地图与 GPose 中快速生成封闭立方体、球体或平面纯色幕布，支持实时调色与亮度压 Bloom、原生保留技能特效与隐藏 HUD 截图。",
-  "Tags": [ "gpose", "greenscreen", "studio", "photo", "vfx" ],
+  "Punchline": "在任意地图与 GPose 一键生成纯色绿幕/白棚或本地图片幕布，原生保留技能特效与半透明 Mod。",
+  "Description": "零 Penumbra / 外部 Mod 依赖的 FFXIV 便携虚拟摄影棚插件。通过内存合成原生 AVFX 3D 网格与动态纹理，在任意地图与 GPose 中快速生成封闭立方体、球体或平面纯色幕布及本地图片/剪贴板贴图背景（支持透明 PNG、全景球幕、宽高比适配与 UV 镜像平铺），原生保留技能特效与半透明 Mod。",
+  "Tags": [ "gpose", "greenscreen", "studio", "photo", "vfx", "image" ],
   "CategoryTags": [ "utility" ]
 }
