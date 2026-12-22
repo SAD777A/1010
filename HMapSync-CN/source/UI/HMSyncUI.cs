@@ -299,6 +299,9 @@ public partial class HMSyncUI
     public Func<string?>? CurrentMapKey;                 // key for per-map teleport points (stage bg or territory id)
     private readonly Dictionary<uint, SceneLayer> hiddenLayers = new();
     private string layerFilter = "";
+    private string layerGroup = "";                      // active filter group, empty = all
+    private string slotFilter = "";
+    private string slotGroup = "";
     public Action<uint>? EnsureMapEffectSnapshot;
     public Func<uint, bool>? HasMapEffectSnapshot;
     public Action<uint>? ResetMapEffects;

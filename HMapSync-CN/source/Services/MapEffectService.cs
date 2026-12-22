@@ -7,6 +7,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game.Event;
@@ -41,6 +42,7 @@ public sealed class SceneLayer
     public uint Id;
     public string Name = "";
     public string Display = "";   // readable name (ObjectNames.Layer), Name when nothing is known
+    public string Group = ObjectNames.OtherGroup;   // filter group (ObjectNames.LayerGroup)
     public HashSet<uint> InstanceIds = new();
 }
 
@@ -304,12 +306,14 @@ public sealed unsafe class MapEffectService
             try { lgb = data.GetFile<LgbFile>($"bg/{dir}/bg.lgb"); }
             catch { return result; }
             if (lgb == null) return result;
+            bool openMap = bg.Contains("/fld/") || bg.Contains("/twn/") || bg.Contains("/hou/");
             foreach (var layer in lgb.Layers)
             {
                 if (layer.InstanceObjects.Length == 0) continue;
                 var sl = new SceneLayer { Id = layer.LayerId, Name = layer.Name ?? ("#" + layer.LayerId) };
                 sl.Display = ObjectNames.Layer(sl.Name);
                 foreach (var io in layer.InstanceObjects) sl.InstanceIds.Add(io.InstanceId);
+                sl.Group = ObjectNames.LayerGroup(sl.Name, layer.FestivalID != 0, !openMap, TypeGroup(layer.InstanceObjects));
                 result.Add(sl);
             }
         }
@@ -318,6 +322,20 @@ public sealed unsafe class MapEffectService
             log.Error("[HMSync] [LAYERS] read failed for territory " + territoryType + ": " + ex.Message);
         }
         return result;
+    }
+
+    // The filter group at least 80% of a layer's instances belong to by type, null for mixed layers and plain models.
+    private static string? TypeGroup(LayerCommon.InstanceObject[] objects)
+    {
+        var top = objects.GroupBy(o => o.AssetType switch
+        {
+            LayerEntryType.LayLight => "灯光阴影",
+            LayerEntryType.VFX => "特效",
+            LayerEntryType.CollisionBox or LayerEntryType.NaviMeshRange => "碰撞与导航",
+            LayerEntryType.Sound or LayerEntryType.EnvSet or LayerEntryType.EnvLocation => "环境与音效",
+            _ => null,
+        }).MaxBy(g => g.Count());
+        return top != null && top.Count() * 5 >= objects.Length * 4 ? top.Key : null;
     }
 
     // ── Built-in phase presets (scene-layer based) ───────────────────────────────────────────────────────────────

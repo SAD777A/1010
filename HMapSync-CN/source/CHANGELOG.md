@@ -5,6 +5,19 @@ All notable changes to HMapSync (HMS) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.1.0] - 2026-12-22 (HMapSync-CN, in development)
+
+### Added
+
+- **Filter groups for scene layers and gimmick slots.** Both lists get chips with counts (phases, lighting, VFX, gimmicks, terrain, buildings, ...); only groups present on the current map are shown. Slots get the chips and a search box when a map has more than eight.
+- **Hide or show all filtered scene layers at once** ("隐藏这 N 个" / "显示这 N 个").
+- **Duty nicknames in the map search**: P12S, M4S, T9, 绝伊甸, TOP and so on find the matching raid or ultimate, in any client language.
+
+### Changed
+
+- **Searches take several words** separated by spaces, in any order; every word has to match. Applies to the map list, cutscene stages, 8.0 maps, scene layers and slots.
+- About 260 more words in `object-names.zh.json`, so fewer layers and slots show raw development names.
+
 ## [1.6.0.0] - 2026-12-22 (HMapSync-CN, in development)
 
 ### Added

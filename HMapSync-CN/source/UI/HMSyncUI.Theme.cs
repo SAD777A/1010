@@ -173,6 +173,33 @@ public partial class HMSyncUI
         ImGui.PushStyleColor(ImGuiCol.Text, (active || available) ? TextOn(btn) : ChipText());
     }
 
+    // 分类胶囊：「全部」加列表里实际出现的分类（带数量），放不下自动换行。只有一种分类时不显示。
+    // active 为空表示全部；换图后原分类不存在时自动回到全部。
+    private void DrawGroupChips(string id, IReadOnlyList<string> order, IEnumerable<string> itemGroups, ref string active)
+    {
+        var counts = new Dictionary<string, int>();
+        int total = 0;
+        foreach (var g in itemGroups) { counts[g] = counts.GetValueOrDefault(g) + 1; total++; }
+        if (!counts.ContainsKey(active)) active = "";
+        if (counts.Count < 2) return;
+
+        const float gap = 6f;
+        float avail = ImGui.GetContentRegionAvail().X - PanelPad, x = 0f;
+        bool Chip(string label, string key, bool on)
+        {
+            float w = ImGui.CalcTextSize(label).X + ImGui.GetStyle().FramePadding.X * 2f + 4f;
+            if (x > 0f) { if (x + gap + w > avail) x = 0f; else { ImGui.SameLine(0f, gap); x += gap; } }
+            PushChipColors(on, false);
+            bool clicked = ImGui.Button(label + "##" + id + key, new Vector2(w, 0f));
+            ImGui.PopStyleColor(4);
+            x += w;
+            return clicked;
+        }
+        if (Chip("全部 " + total, "all", active.Length == 0)) active = "";
+        foreach (var g in order)
+            if (counts.TryGetValue(g, out int n) && Chip(g + " " + n, g, active == g)) active = active == g ? "" : g;
+    }
+
     // 等宽分段切换条（会话页空闲时的 单人/房主/加入 同款样式）：整行平分，前几段取整、最后一段吃掉余数，避免末段被裁。
     // 返回被点击的段号，没点击返回 -1。labels 里的「##id」后缀只影响 ImGui ID，不显示。
     private int SegmentedBar(string id, IReadOnlyList<string> labels, int active)

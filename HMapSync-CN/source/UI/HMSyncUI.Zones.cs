@@ -489,7 +489,7 @@ public partial class HMSyncUI
 
         // Search + Clear.
         ImGui.SetNextItemWidth(-70f);
-        ImGui.InputTextWithHint("##mapfilter", "按地图名、副本名、地区、任务或 ID 筛选…", ref filter, 128);
+        ImGui.InputTextWithHint("##mapfilter", "按地图名、副本名、俗称（如 P12S）、地区、任务或 ID 筛选，可输多个词…", ref filter, 128);
         ImGui.SameLine();
         bool hasFilter = !string.IsNullOrEmpty(filter);
         if (!hasFilter) ImGui.BeginDisabled();
@@ -512,22 +512,37 @@ public partial class HMSyncUI
         static bool RowMatchesDuty(ZoneRow v, string q)
         {
             if (v.CfcName.Contains(q, StringComparison.OrdinalIgnoreCase)) return true;
+            if (SearchText.DutyAlias(v.Id).Contains(q, StringComparison.OrdinalIgnoreCase)) return true;
             if (v.AllCfcNames != null)
                 foreach (var cn in v.AllCfcNames)
                     if (cn.Contains(q, StringComparison.OrdinalIgnoreCase)) return true;
             return false;
         }
-        static string? FirstMatchedDuty(ZoneRow v, string q)
+        // 命中词最多的副本名；一个词都没命中时为 null。
+        static string? BestMatchedDuty(ZoneRow v, string[] terms)
         {
-            if (v.CfcName.Contains(q, StringComparison.OrdinalIgnoreCase)) return v.CfcName;
-            if (v.AllCfcNames != null)
-                foreach (var cn in v.AllCfcNames)
-                    if (cn.Contains(q, StringComparison.OrdinalIgnoreCase)) return cn;
-            return null;
+            var alias = SearchText.DutyAlias(v.Id);
+            string? best = null;
+            int bestHits = 0;
+            void Consider(string duty)
+            {
+                int hits = terms.Count(t => SearchText.Matches([t], duty, alias));
+                if (hits > bestHits) { bestHits = hits; best = duty; }
+            }
+            Consider(v.CfcName);
+            if (v.AllCfcNames != null) foreach (var cn in v.AllCfcNames) Consider(cn);
+            return best;
         }
+        bool ClusterMatches(ZoneCluster c, string t)
+            => c.Key.Contains(t, StringComparison.OrdinalIgnoreCase)
+               || c.Region.Contains(t, StringComparison.OrdinalIgnoreCase)
+               || c.Variants.Any(v => RowMatchesDuty(v, t))
+               || c.Variants.Any(v => QuestNames.TryGetValue(v.Id, out var q) && (q.Contains(t, StringComparison.OrdinalIgnoreCase) || SceneNames.Quest(q).Contains(t, StringComparison.OrdinalIgnoreCase)))
+               || c.Variants.Any(v => DressingsFor(v.Id).Any(e => SearchText.Matches([t], e.Name, e.NameEn, e.Quest)));   // b266
 
         // Filter clusters.
         var f = filter.Trim();
+        var terms = SearchText.Terms(f);
         IEnumerable<ZoneCluster> shownE = clusters!;
         if (activeCat != "All") shownE = shownE.Where(c => c.Category == activeCat);
         if (f.Length > 0)
@@ -535,12 +550,7 @@ public partial class HMSyncUI
             if (uint.TryParse(f, out var fid))
                 shownE = shownE.Where(c => c.Variants.Any(v => v.Id == fid) || c.Key.Contains(f, StringComparison.OrdinalIgnoreCase));
             else
-                shownE = shownE.Where(c => c.Key.Contains(f, StringComparison.OrdinalIgnoreCase)
-                                        || c.Region.Contains(f, StringComparison.OrdinalIgnoreCase)
-                                        || c.Variants.Any(v => RowMatchesDuty(v, f))
-                                        || c.Variants.Any(v => QuestNames.TryGetValue(v.Id, out var q) && (q.Contains(f, StringComparison.OrdinalIgnoreCase) || SceneNames.Quest(q).Contains(f, StringComparison.OrdinalIgnoreCase)))
-                                        || c.Variants.Any(v => DressingsFor(v.Id).Any(e => (e.Name.Contains(f, StringComparison.OrdinalIgnoreCase) || e.NameEn.Contains(f, StringComparison.OrdinalIgnoreCase))
-                                                                                     || (e.Quest ?? "").Contains(f, StringComparison.OrdinalIgnoreCase))));   // b266
+                shownE = shownE.Where(c => terms.All(t => ClusterMatches(c, t)));
         }
         var list = shownE.ToList();
 
@@ -668,15 +678,16 @@ public partial class HMSyncUI
                 bool hasDressings = c.Variants.Any(v => DressingsFor(v.Id).Count > 0);
                 bool multi = c.Variants.Count > 1 || hasDressings;
                 // 搜索命中了子副本/子变体（而父地名本身不含搜索词）时自动展开，方便一眼点到目标副本。
-                bool autoOpen = multi && f.Length > 0 && !c.Key.Contains(f, StringComparison.OrdinalIgnoreCase)
-                    && (c.Variants.Any(v => v.Id != c.Primary.Id && RowMatchesDuty(v, f))
-                        || c.Variants.Any(v => DressingsFor(v.Id).Any(e => e.Name.Contains(f, StringComparison.OrdinalIgnoreCase) || e.NameEn.Contains(f, StringComparison.OrdinalIgnoreCase) || (e.Quest ?? "").Contains(f, StringComparison.OrdinalIgnoreCase))));
+                var childTerms = terms.Where(t => !c.Key.Contains(t, StringComparison.OrdinalIgnoreCase) && !c.Region.Contains(t, StringComparison.OrdinalIgnoreCase)).ToArray();
+                bool autoOpen = multi && childTerms.Length > 0
+                    && (c.Variants.Any(v => v.Id != c.Primary.Id && childTerms.Any(t => RowMatchesDuty(v, t)))
+                        || c.Variants.Any(v => DressingsFor(v.Id).Any(e => SearchText.Matches(childTerms, e.Name, e.NameEn, e.Quest))));
                 bool open = multi && (expandedClusters.Contains(c.Key) || autoOpen);
                 ImGui.TableNextRow();
                 ImGui.TableSetColumnIndex(0); DrawStar(c.Primary.Id);
                 ImGui.TableSetColumnIndex(1); ImGui.AlignTextToFramePadding(); ImGui.TextDisabled(c.Primary.Id.ToString());
                 // 若主行对应副本名且和地名不同，优先在括号或信息列清晰呈现，搜副本名时也能一眼认出。
-                string? matchedPrimaryDuty = f.Length > 0 ? FirstMatchedDuty(c.Primary, f) : null;
+                string? matchedPrimaryDuty = BestMatchedDuty(c.Primary, terms);
                 string parentLabel = !multi && !string.IsNullOrEmpty(c.Primary.CfcName) && c.Primary.CfcName != c.Key
                     ? c.Key + " · " + c.Primary.CfcName
                     : c.Key;
@@ -698,7 +709,7 @@ public partial class HMSyncUI
                         ImGui.TableSetColumnIndex(1); ImGui.AlignTextToFramePadding(); ImGui.TextDisabled(v.Id.ToString());
                         ImGui.TableSetColumnIndex(2); DrawNamePill(v.Name, v.Id, false, false, c.Key, 1);
                         string? vTip = v.AllCfcNames is { Count: > 0 } ? "关联副本：\n" + string.Join("\n", v.AllCfcNames) : null;
-                        string? vMatched = f.Length > 0 ? FirstMatchedDuty(v, f) : null;
+                        string? vMatched = BestMatchedDuty(v, terms);
                         InfoCell(vMatched ?? VariantTag(v), vTip);
                         DrawMapBookmarkCell(4, v.Id, null, !string.IsNullOrEmpty(v.CfcName) ? v.CfcName : v.Name, bmKeys);
                         DressingRows(v.Id);
@@ -758,10 +769,7 @@ public partial class HMSyncUI
             {
                 favCutscenes = CutsceneEntries.Where(c => !string.IsNullOrEmpty(c.Bg) && config.FavouriteCutsceneBgs.Contains(c.Bg)).ToList();
                 if (f.Length > 0)
-                    favCutscenes = favCutscenes.Where(c => (c.Name.Contains(f, StringComparison.OrdinalIgnoreCase) || c.NameEn.Contains(f, StringComparison.OrdinalIgnoreCase))
-                        || c.Region.Contains(f, StringComparison.OrdinalIgnoreCase)
-                        || (c.Quest ?? "").Contains(f, StringComparison.OrdinalIgnoreCase)
-                        || (c.Code ?? "").Contains(f, StringComparison.OrdinalIgnoreCase)).ToList();
+                    favCutscenes = favCutscenes.Where(c => SearchText.Matches(terms, c.Name, c.NameEn, c.Region, c.Quest, c.Code)).ToList();
             }
 
             var favClusters = list.Where(c => fav.Contains(c.Primary.Id)).ToList();
@@ -814,18 +822,13 @@ public partial class HMSyncUI
             if (activeCat == "All" && f.Length > 0 && CutsceneEntries.Count > 0)
             {
                 csMatches = CutsceneEntries.Where(c =>
-                    (c.Name.Contains(f, StringComparison.OrdinalIgnoreCase) || c.NameEn.Contains(f, StringComparison.OrdinalIgnoreCase))
-                    || c.Region.Contains(f, StringComparison.OrdinalIgnoreCase)
-                    || (c.Quest ?? "").Contains(f, StringComparison.OrdinalIgnoreCase)
-                    || (c.Code ?? "").Contains(f, StringComparison.OrdinalIgnoreCase)
-                    || (c.EarlyAccess && c.Bg.Contains(f, StringComparison.OrdinalIgnoreCase))).ToList();   // 8.0 地图也能按舞台路径搜
+                    SearchText.Matches(terms, c.Name, c.NameEn, c.Region, c.Quest, c.Code, c.EarlyAccess ? c.Bg : null)).ToList();   // 8.0 地图也能按舞台路径搜
             }
             else if (activeCat == "Seaships" && CutsceneEntries.Count > 0)
             {
                 csMatches = CutsceneEntries.Where(c => SeashipCutsceneBgs.Contains(c.Bg)).ToList();
                 if (f.Length > 0)   // respect the search box within the Seaships chip too
-                    csMatches = csMatches.Where(c => (c.Name.Contains(f, StringComparison.OrdinalIgnoreCase) || c.NameEn.Contains(f, StringComparison.OrdinalIgnoreCase))
-                        || (c.Code ?? "").Contains(f, StringComparison.OrdinalIgnoreCase)).ToList();
+                    csMatches = csMatches.Where(c => SearchText.Matches(terms, c.Name, c.NameEn, c.Code)).ToList();
             }
             // Drop any cutscene already shown in the "All" Pinned section above (no double-listing, mirrors how favourited
             // zones appear only under Pinned and not again in the body).
@@ -865,15 +868,12 @@ public partial class HMSyncUI
     private void DrawCutscenes(float tableHeight)
     {
         if (CutsceneEntries.Count == 0) { ImGui.TextDisabled("过场场景不可用。"); return; }
-        var f = filter.Trim();
+        var terms = SearchText.Terms(filter);
         // b266: the Cutscenes chip lists stages WITHOUT a territory of their own (bg-swap stages, dressed or not). A dressing
         // on a real territory lives in the zone tree under that territory, next to its TT variants (DressingsFor).
         IEnumerable<CutsceneEntry> shown = CutsceneEntries.Where(e => e.Id == 0);
-        if (f.Length > 0)
-            shown = shown.Where(e => (e.Name.Contains(f, StringComparison.OrdinalIgnoreCase) || e.NameEn.Contains(f, StringComparison.OrdinalIgnoreCase))
-                                  || (e.Code ?? "").Contains(f, StringComparison.OrdinalIgnoreCase)
-                                  || (e.Quest ?? "").Contains(f, StringComparison.OrdinalIgnoreCase)
-                                  || (e.Region ?? "").Contains(f, StringComparison.OrdinalIgnoreCase));
+        if (terms.Length > 0)
+            shown = shown.Where(e => SearchText.Matches(terms, e.Name, e.NameEn, e.Code, e.Quest, e.Region));
         var list = shown.ToList();
         var acc2 = Accent();
         var favCs = config.FavouriteCutsceneBgs;
@@ -1134,7 +1134,7 @@ public partial class HMSyncUI
         ImGui.TextDisabled("进图首帧会自动开启浮空地板并套用 8.0 原生天气，也可继续使用 7.x 天气预设。回城请点停止或 /hms stop。");
         EndPanel();
 
-        var f = filter.Trim();
+        var terms = SearchText.Terms(filter);
         var flags = ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY | ImGuiTableFlags.PadOuterX;
         // 顶部状态卡片高度不固定，这里按剩余高度排表，避免沿用旧 tableHeight 导致底部溢出。
         float availTableH = MathF.Max(140f, ImGui.GetContentRegionAvail().Y);
@@ -1153,12 +1153,7 @@ public partial class HMSyncUI
         for (int zi = 0; zi < EarlyAccessEx6.Zones.Length; zi++)
         {
             var z = EarlyAccessEx6.Zones[zi];
-            if (f.Length > 0
-                && !z.DisplayNameZh.Contains(f, StringComparison.OrdinalIgnoreCase)
-                && !z.Name.Contains(f, StringComparison.OrdinalIgnoreCase)
-                && !z.Bg.Contains(f, StringComparison.OrdinalIgnoreCase)
-                && !z.AreaSummary.Contains(f, StringComparison.OrdinalIgnoreCase))
-                continue;
+            if (!SearchText.Matches(terms, z.DisplayNameZh, z.Name, z.Bg, z.AreaSummary)) continue;
             shownRows++;
 
             int csIndex = -1;

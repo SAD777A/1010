@@ -955,8 +955,19 @@ public partial class HMSyncUI
         ImGui.TextDisabled("已隐藏 " + (MapEffectObjectsHiddenCount?.Invoke() ?? 0));
 
         ImGui.TextDisabled("共 " + slots.Count + " 个机关槽位。点选状态即刻切换。");
+        if (slots.Count > 8)
+        {
+            ImGui.SetNextItemWidth(-PanelPad);
+            ImGui.InputTextWithHint("##slotfilter", "按编号、名称或状态筛选，可输多个词，例如 地板 破碎", ref slotFilter, 64);
+            DrawGroupChips("megrp", ObjectNames.SlotGroupOrder, slots.Select(s => s.Names.Group), ref slotGroup);
+        }
+        else slotFilter = slotGroup = "";   // 槽位少时不显示筛选，也不沿用上一张图的条件
+        var terms = SearchText.Terms(slotFilter);
+        var listed = slots.Where(s => (slotGroup.Length == 0 || s.Names.Group == slotGroup)
+                                      && (terms.Length == 0 || SearchText.Matches(terms, "#" + s.Slot, s.Names.Title, s.Names.Group, s.SgbName, string.Join(' ', s.Names.States)))).ToList();
+        if (listed.Count == 0) ImGui.TextDisabled("没有匹配的机关。");
         if (!ready) ImGui.BeginDisabled();
-        foreach (var s in slots)
+        foreach (var s in listed)
         {
             ImGui.PushID("me" + s.Slot);
             var cur = MapEffectState?.Invoke(s.Slot);
@@ -1157,7 +1168,7 @@ public partial class HMSyncUI
         if (!ImGui.CollapsingHeader("场景图层（" + layers.Count + "，已隐藏 " + hiddenLayers.Count + "）###scenelayers")) return;
         ImGui.TextDisabled("取消勾选即隐藏该图层。转阶段的场景常按图层切换，例如光暗未来的 P2-3、P4-5、P6-7。");
         ImGui.SetNextItemWidth(-90f);
-        ImGui.InputTextWithHint("##layerfilter", "按名称筛选，例如 p4、灯光", ref layerFilter, 64);
+        ImGui.InputTextWithHint("##layerfilter", "按名称筛选，可输多个词，例如 阶段 p4", ref layerFilter, 64);
         ImGui.SameLine(0f, 6f);
         bool any = hiddenLayers.Count > 0;
         if (!any) ImGui.BeginDisabled();
@@ -1168,10 +1179,20 @@ public partial class HMSyncUI
         }
         if (!any) ImGui.EndDisabled();
 
-        foreach (var l in layers)
+        DrawGroupChips("lygrp", ObjectNames.LayerGroupOrder, layers.Select(l => l.Group), ref layerGroup);
+        var terms = SearchText.Terms(layerFilter);
+        var listed = layers.Where(l => (layerGroup.Length == 0 || l.Group == layerGroup)
+                                       && SearchText.Matches(terms, l.Name, l.Display, l.Group)).ToList();
+        if (layerGroup.Length > 0 || terms.Length > 0)
         {
-            if (layerFilter.Length > 0 && l.Name.IndexOf(layerFilter, StringComparison.OrdinalIgnoreCase) < 0
-                && l.Display.IndexOf(layerFilter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+            if (listed.Count == 0) { ImGui.TextDisabled("没有匹配的图层。"); return; }
+            if (ImGui.SmallButton("隐藏这 " + listed.Count + " 个###lyhidelisted")) SetLayersHidden(listed, true);
+            ImGui.SameLine();
+            if (ImGui.SmallButton("显示这 " + listed.Count + " 个###lyshowlisted")) SetLayersHidden(listed, false);
+        }
+
+        foreach (var l in listed)
+        {
             bool shown = !hiddenLayers.ContainsKey(l.Id);
             if (ImGui.Checkbox((l.Display.Length > 0 ? l.Display : l.Name) + "##ly" + l.Id, ref shown))
             {
@@ -1180,6 +1201,16 @@ public partial class HMSyncUI
             }
             ImGui.SameLine();
             ImGui.TextDisabled((l.Display.Length > 0 && l.Display != l.Name ? l.Name + "  " : "") + l.InstanceIds.Count + " 个物体");
+        }
+    }
+
+    private void SetLayersHidden(List<SceneLayer> layers, bool hide)
+    {
+        foreach (var l in layers)
+        {
+            if (hiddenLayers.ContainsKey(l.Id) == hide) continue;
+            if (hide) hiddenLayers[l.Id] = l; else hiddenLayers.Remove(l.Id);
+            SetSceneLayerHidden?.Invoke(l, hide);
         }
     }
 

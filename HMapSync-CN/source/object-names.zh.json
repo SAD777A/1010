@@ -1,5 +1,5 @@
 {
-  "_comment": "Word list for in-scene object names (map-effect slots and their states, bg layers, LVD areas); read by Services/ObjectNames.cs. Keys are lower-case name tokens; digits after a word become a number (wall01 -> 墙 1). objects: things a map-effect slot can be named after; states: verbs and states, preferred inside state names; words: everything else; dirs: compass letters, used only when a name has two or more of them. Only words whose meaning is clear are listed; anything else stays as the raw token.",
+  "_comment": "Word list for in-scene object names (map-effect slots and their states, bg layers, LVD areas); read by Services/ObjectNames.cs. Keys are lower-case name tokens; digits after a word become a number (wall01 -> 墙 1). objects: things a map-effect slot can be named after; states: verbs and states, preferred inside state names; words: everything else; dirs: compass letters, used only when a name has two or more of them. layerGroups / slotGroups: filter groups for scene layers and map-effect slots, first match wins; beforeType groups are checked before the instance types in the layer. Only words whose meaning is clear are listed; anything else stays as the raw token.",
   "states": {
     "on": "开", "off": "关", "open": "打开", "op": "打开", "close": "关闭", "clo": "关闭", "cls": "关闭",
     "def": "默认", "default": "默认", "df": "默认", "init": "初始", "ini": "初始", "reset": "复位", "normal": "普通", "noml": "普通",
@@ -60,7 +60,53 @@
     "npc": "NPC", "enpc": "NPC", "poprange": "刷新点", "maprange": "地图范围", "basedata": "基础数据",
     "square": "方形", "rectangle": "矩形", "sphere": "球形", "knockback": "击退", "avoid": "躲避",
     "hard": "高难", "extra": "额外", "last": "最终", "battle": "战斗", "position": "位置", "guard": "守卫",
-    "fate": "FATE", "1st": "第一", "2nd": "第二", "3rd": "第三", "1f": "1 楼", "2f": "2 楼", "3f": "3 楼"
+    "fate": "FATE", "1st": "第一", "2nd": "第二", "3rd": "第三", "1f": "1 楼", "2f": "2 楼", "3f": "3 楼",
+    "wal": "墙", "kabe": "墙", "kab": "墙", "dorl": "门", "dorr": "门", "doorl": "门", "doorr": "门", "gat": "闸门", "gte": "闸门", "plr": "柱子", "pil": "柱子", "pill": "柱子",
+    "pilr": "柱子", "pila": "柱子", "hasira": "柱子", "flo": "地板", "grnd": "地面", "grd": "地面", "rocs": "岩石", "rok": "岩石", "stn": "石头", "ston": "石头", "isi": "石头", "cry": "水晶",
+    "crst": "水晶", "crys": "水晶", "crstl": "水晶", "wat": "水", "watr": "水", "wter": "水", "wate": "水", "mizu": "水", "umi": "海", "taki": "瀑布", "tki": "瀑布", "wfal": "瀑布",
+    "koori": "冰", "snw": "雪", "yuki": "雪", "suna": "沙", "fir": "火焰", "honoo": "火焰", "smok": "烟", "smk": "烟", "kiri": "雾", "vfog": "雾", "kumo": "云", "clud": "云",
+    "cld": "云", "sora": "天空", "lmp": "灯", "ligt": "灯光", "ligh": "灯光", "brg": "桥", "brdg": "桥", "hasi": "桥", "tre": "树", "grs": "草", "gras": "草", "kusa": "草",
+    "flw": "花", "flwr": "花", "hana": "花", "mush": "蘑菇", "hako": "箱子", "tbx": "宝箱", "trbx": "宝箱", "tbox": "宝箱", "fune": "船", "pip": "管道", "gls": "玻璃", "glas": "玻璃",
+    "mir": "镜子", "mirr": "镜子", "book": "书", "bks": "书", "hon": "书", "swit": "开关", "swch": "开关", "swtc": "开关", "tuki": "月亮", "hosi": "星", "tama": "球", "tow": "塔",
+    "towr": "塔", "twr": "塔", "wana": "陷阱", "sgn": "标牌", "kanban": "标牌", "hokori": "灰尘", "zou": "雕像", "yaji": "箭头", "yazi": "箭头", "arow": "箭头", "swd": "剑", "ethe": "以太之光",
+    "toge": "尖刺", "swic": "开关", "dai": "台座", "daiz": "台座", "brek": "破碎", "brak": "破碎", "brok": "破碎", "plnt": "植被", "itm": "小物件", "rub": "瓦砾", "rubb": "瓦砾", "gare": "瓦砾",
+    "gark": "瓦砾", "debr": "瓦砾", "deb": "瓦砾", "fnt": "家具", "fen": "栅栏", "fenc": "栅栏", "fnc": "栅栏", "saku": "栅栏", "sak": "栅栏", "wep": "武器", "tent": "帐篷", "tnt": "帐篷",
+    "hou": "房屋", "hous": "房屋", "bui": "建筑", "buil": "建筑", "buld": "建筑", "bldg": "建筑", "build": "建筑", "rom": "房间", "heya": "房间", "stir": "楼梯", "stairs": "楼梯", "kaid": "楼梯",
+    "kaidan": "楼梯", "rof": "屋顶", "roof": "屋顶", "yane": "屋顶", "cei": "天花板", "ceil": "天花板", "ceiling": "天花板", "mado": "窗", "flg": "旗帜", "flag": "旗帜", "hata": "旗帜", "dec": "装饰",
+    "dsk": "桌子", "desk": "桌子", "tbl": "桌子", "tabl": "桌子", "table": "桌子", "tukue": "桌子", "isu": "椅子", "bed": "床", "sof": "沙发", "sofa": "沙发", "slf": "架子", "shlf": "架子",
+    "shelf": "架子", "tana": "架子", "cab": "柜子", "rug": "地毯", "carp": "地毯", "carpet": "地毯", "clt": "布", "nuno": "布", "pot": "壶罐", "tubo": "壶罐", "taru": "桶", "oke": "桶",
+    "brl": "桶", "barrel": "桶", "rope": "绳索", "rop": "绳索", "chn": "锁链", "kusari": "锁链", "pole": "杆子", "pol": "杆子", "ivy": "常春藤", "tuta": "常春藤", "bsh": "灌木", "bush": "灌木",
+    "wod": "木材", "yama": "山", "yam": "山", "gake": "悬崖", "clif": "悬崖", "cliff": "悬崖", "hone": "骨头", "bone": "骨头", "sabo": "仙人掌", "saboten": "仙人掌", "root": "树根", "happa": "树叶",
+    "fsh": "鱼", "fish": "鱼", "sakana": "鱼", "fod": "食物", "food": "食物", "stl": "货摊", "stall": "货摊", "arch": "拱门", "road": "通道", "michi": "通道", "cave": "洞窟", "stag": "场地",
+    "enk": "远景", "enke": "远景", "snowfield": "雪地", "gear": "齿轮", "cano": "炮", "foun": "喷泉", "fount": "喷泉", "grav": "墓碑", "grave": "墓碑", "haka": "墓碑", "cofn": "棺材", "coffin": "棺材",
+    "relf": "雕刻", "relief": "雕刻", "cin": "金币", "coin": "金币", "tool": "工具", "veg": "蔬菜", "frut": "水果", "fruit": "水果", "kago": "篮子", "pict": "图画", "picture": "图画", "ueki": "温室苗圃",
+    "iron": "铁制品", "bri": "桥", "brid": "桥", "brig": "桥", "gea": "齿轮", "cav": "洞窟", "elev": "升降台", "tank": "储罐", "deck": "甲板", "towe": "塔", "lvy": "常春藤", "mete": "陨石",
+    "scrn": "屏幕", "fan": "风扇", "lad": "梯子", "ladd": "梯子", "ladder": "梯子", "cup": "杯子", "botl": "瓶子", "bottle": "瓶子", "bag": "袋子", "koya": "小屋", "pier": "码头", "stai": "楼梯",
+    "ryu": "龙", "soil": "土", "tuti": "土", "armr": "盔甲", "armor": "盔甲", "ikari": "锚", "anchor": "锚"
   },
-  "dirs": { "n": "北", "s": "南", "e": "东", "w": "西", "ne": "东北", "nw": "西北", "se": "东南", "sw": "西南" }
+  "dirs": { "n": "北", "s": "南", "e": "东", "w": "西", "ne": "东北", "nw": "西北", "se": "东南", "sw": "西南" },
+  "layerGroups": [
+    { "name": "季节活动", "beforeType": true, "words": ["newyear", "christmas", "valentine", "halloween", "easter", "princess", "summer", "anniversary", "festival", "korea", "china", "xmas"] },
+    { "name": "阶段", "beforeType": true, "words": ["phs", "phase", "pha", "ph"] },
+    { "name": "灯光阴影", "words": ["light", "lights", "lig", "lit", "ligt", "lamp", "lmp", "pointlight", "sublight", "lightshaft", "lightset", "spotlight", "ltg", "shd", "shadow", "mask"] },
+    { "name": "机关", "words": ["gmc", "gimmick", "gimick", "gimk", "gimic", "gim", "gmk", "switch", "swich", "swicth", "trap", "warp", "elevator", "lift"] },
+    { "name": "碰撞与导航", "words": ["col", "collision", "collisionbox", "navi", "navimesh", "culling", "falldeath"] },
+    { "name": "环境与音效", "words": ["env", "envspace", "envset", "envlocation", "envsh", "envs", "environment", "se", "sound", "fog", "vfog", "mist", "sky", "cloud", "weather"] },
+    { "name": "特效", "words": ["vfx", "effect", "eff", "vfg", "fire", "smoke"] },
+    { "name": "首领战", "words": ["boss", "bos", "mboss", "midboss", "middleboss", "mbos", "arena", "battle", "btl"] },
+    { "name": "植物", "words": ["tree", "trees", "tre", "plant", "plants", "plt", "grass", "gras", "grs", "flower", "flw", "ivy", "tuta", "bush", "leaf", "root", "ueki", "forest"] },
+    { "name": "地形岩石", "words": ["rock", "rocks", "rck", "roc", "rok", "iwa", "stone", "ground", "grd", "ter", "terrain", "tikei", "lsf", "nat", "cave", "cliff", "gake", "sand", "snow", "ice", "crystal", "cry", "mountain", "yama", "enkei", "far", "gareki", "rubble", "rub", "gare", "soil"] },
+    { "name": "水体", "words": ["water", "wat", "watr", "sea", "ocean", "river", "lake", "taki", "waterfall", "umi", "pool"] },
+    { "name": "建筑", "words": ["wall", "wal", "door", "dor", "gate", "gat", "pillar", "pill", "pil", "plr", "stair", "stairs", "floor", "flo", "flor", "yuka", "bridge", "brg", "house", "building", "build", "bui", "castle", "tower", "tow", "twr", "room", "roof", "window", "win", "fence", "fen", "saku", "station", "shop", "stc", "entrance", "ent", "corridor", "aisle", "passage", "road", "path", "town", "pipe", "rail"] },
+    { "name": "物件", "words": ["box", "chair", "table", "desk", "furniture", "fnt", "tent", "komono", "obj", "deco", "item", "itm", "parts", "props", "flag", "ship", "airship", "statue", "sign", "book", "barrel", "art", "arf", "wood", "pot", "asset", "dst"] },
+    { "name": "主体场景", "words": ["bg", "bgparts", "div", "gen", "area", "base", "common", "main", "group", "shared", "copy", "1f", "2f", "3f", "in", "out", "indoor", "outside", "outdoor", "ind", "course", "route", "stage", "stg"] }
+  ],
+  "slotGroups": [
+    { "name": "灯光阴影", "words": ["light", "lights", "lig", "lit", "lamp", "lmp", "pointlight", "sublight", "shd", "shadow"] },
+    { "name": "场地地板", "words": ["floor", "flo", "flor", "flr", "yuka", "ground", "tile", "plt", "platform", "stage", "stg", "arena", "field", "bridge", "stair", "room", "elevator", "lift", "hole"] },
+    { "name": "门墙屏障", "words": ["wall", "wal", "door", "dor", "gate", "gat", "fence", "pillar", "pill", "window", "barrier", "barr", "bari", "shield", "box", "block", "cube", "panel"] },
+    { "name": "元素天象", "words": ["fire", "flame", "ice", "lightning", "thunder", "water", "air", "wind", "earth", "rock", "stone", "lava", "sand", "snow", "smoke", "mist", "fog", "dust", "crystal", "star", "moon", "sun", "sky", "cloud", "meteor", "mete", "poison", "tree", "plant", "flower", "grass"] },
+    { "name": "标记符号", "words": ["ring", "circle", "line", "path", "marker", "mark", "target", "sym", "symbol", "icon", "sign", "card", "clock", "timer", "eye", "omen", "arrow"] },
+    { "name": "机关物件", "words": ["tower", "orb", "ball", "bomb", "trap", "switch", "button", "lever", "sword", "weapon", "wpn", "gun", "cannon", "laser", "lsr", "beam", "chain", "mirror", "statue", "hand", "wing", "egg", "net", "portal", "warp", "pod", "drone", "golem", "snake", "chest", "treasure", "key", "item", "gmc", "gimmick", "gmk"] }
+  ]
 }

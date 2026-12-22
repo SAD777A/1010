@@ -14,7 +14,9 @@ namespace HMSync.Services;
 // without a single known token is left raw. The UI keeps the raw name next to or under the translation.
 public static class ObjectNames
 {
-    public sealed record SlotNames(string Title, string[] States);
+    public sealed record SlotNames(string Title, string[] States, string Group);
+
+    public const string OtherGroup = "其他";
 
     private sealed class Table
     {
@@ -22,6 +24,16 @@ public static class ObjectNames
         public Dictionary<string, string> Objects { get; set; } = [];
         public Dictionary<string, string> Words { get; set; } = [];
         public Dictionary<string, string> Dirs { get; set; } = [];
+        public List<Group> LayerGroups { get; set; } = [];
+        public List<Group> SlotGroups { get; set; } = [];
+    }
+
+    // A filter group; BeforeType groups win over the instance types a layer holds.
+    private sealed class Group
+    {
+        public string Name { get; set; } = "";
+        public bool BeforeType { get; set; }
+        public HashSet<string> Words { get; set; } = [];
     }
 
     [Flags]
@@ -38,6 +50,7 @@ public static class ObjectNames
     private static readonly Regex PhaseTag = new(@"^p\d{1,2}(-\d{1,2})?$", RegexOptions.Compiled);     // p4-5 (FRU)
     private static readonly Regex ShortCode = new(@"^([a-z]\d*|[a-z]{1,2}\d+(-\d+)?)$", RegexOptions.Compiled);
     private static readonly Regex AnimTail = new(@"^a\d?$", RegexOptions.Compiled);                   // floor_on_a, _a2
+    private static readonly Regex GroupToken = new(@"^([a-z]{2,}?)\d+[a-z]?$", RegexOptions.Compiled);          // phs01, lig02b
     private static readonly Regex Digits = new(@"^\d+$", RegexOptions.Compiled);
     private static readonly string[] Compass = ["n", "s", "e", "w"];
 
@@ -73,6 +86,38 @@ public static class ObjectNames
     public static string? Area(string name)
         => Translate(name.StartsWith("LVD_", StringComparison.OrdinalIgnoreCase) ? name[4..] : name, Ctx.None);
 
+    /// <summary>Filter-group names in display order; anything unlisted sorts last.</summary>
+    public static IReadOnlyList<string> LayerGroupOrder { get; } = [.. T.LayerGroups.Select(g => g.Name), OtherGroup];
+    public static IReadOnlyList<string> SlotGroupOrder { get; } = [.. T.SlotGroups.Select(g => g.Name), "特效", OtherGroup];
+
+    /// <summary>
+    /// Filter group of a bg layer. typeGroup is the group its instance types point to (a layer made of lights), or null.
+    /// phaseTags: treat p1 / p4-5 as phases; off for field and town maps, where p1 is a block of the map.
+    /// </summary>
+    public static string LayerGroup(string name, bool festival, bool phaseTags, string? typeGroup)
+    {
+        if (festival) return "季节活动";
+        var words = GroupWords(name);
+        if (FindGroup(T.LayerGroups.Where(g => g.BeforeType), words) is { } first) return first;
+        if (phaseTags && Split(name).Any(t => PhaseTag.IsMatch(t.ToLowerInvariant()))) return "阶段";
+        return typeGroup ?? FindGroup(T.LayerGroups.Where(g => !g.BeforeType), words) ?? OtherGroup;
+    }
+
+    private static List<string> GroupWords(string name)
+    {
+        var words = new List<string>();
+        foreach (var t in Split(name).SelectMany(t => t.ToLowerInvariant().Split('-', StringSplitOptions.RemoveEmptyEntries)))
+        {
+            if (MapCode.IsMatch(t)) continue;
+            var m = GroupToken.Match(t);
+            words.Add(m.Success ? m.Groups[1].Value : t);
+        }
+        return words;
+    }
+
+    private static string? FindGroup(IEnumerable<Group> groups, List<string> words)
+        => groups.FirstOrDefault(g => words.Any(g.Words.Contains))?.Name;
+
     /// <summary>
     /// A slot is named after the object its state names talk about most (floor_on / floor_off → 地板); that word is then
     /// left out of each state's label (地板 — 开 instead of 地板 — 地板 开). Falls back to the SGB file name.
@@ -97,13 +142,14 @@ public static class ObjectNames
         if (Compass.Count(seen.Contains) >= 3) ctx |= Ctx.Dirs;
         if (seen.Contains("l") && seen.Contains("r")) ctx |= Ctx.LeftRight;
 
-        string? title = null;
+        string? title = null, group = null;
         HashSet<string>? drop = null;
         if (counts.Count > 0)
         {
             var best = counts.MaxBy(kv => kv.Value).Key;
             drop = [best];
             title = Word(best, Ctx.None, out _);
+            group = FindGroup(T.SlotGroups, GroupWords(best));
         }
         bool vfx = s.SgbName.StartsWith("sgvf", StringComparison.OrdinalIgnoreCase);
         if (title == null && !string.IsNullOrEmpty(s.SgbPath))
@@ -121,7 +167,8 @@ public static class ObjectNames
             var n = s.States[i].Name;
             states[i] = string.IsNullOrEmpty(n) ? "（无名）" : Translate(n, ctx, drop) ?? Translate(n, ctx) ?? n;
         }
-        return new SlotNames(title, states);
+        group ??= FindGroup(T.SlotGroups, GroupWords(s.SgbName)) ?? (vfx ? "特效" : OtherGroup);
+        return new SlotNames(title, states, group);
     }
 
     private static string[] Split(string name)
