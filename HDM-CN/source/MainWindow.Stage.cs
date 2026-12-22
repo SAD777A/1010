@@ -286,6 +286,15 @@ public sealed partial class MainWindow
             }
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("在你前方生成一个普通傀儡（你的复制体）；可用“外观”为它换装。");
             ImGui.SameLine();
+            if (_index.TryGetByBase(TrainingDummyBase, out var dummy))
+            {
+                if (ImGui.Button("木人") && self != null && RequestSpawn(dummy) != SpawnRequest.Refused) ImGui.CloseCurrentPopup();
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip(_spawn.ServerIsolated?.Invoke() == true
+                        ? "在你前方生成一个木人，可直接选中并对它施放技能。"
+                        : "在你前方生成一个木人。加载 HMapSync 地图后生成的木人才能作为技能目标。");
+                ImGui.SameLine();
+            }
         }
         ImGui.SetNextItemWidth(-1f);
         if (ImGui.IsWindowAppearing()) ImGui.SetKeyboardFocusHere();
@@ -474,6 +483,19 @@ public sealed partial class MainWindow
                     if (_humanGuise.IsGuised(a.ObjectIndex)) _humanGuise.SetWeaponShown(a.ObjectIndex, shown);
                     else _guise.SetWeaponDrawn(a.ObjectIndex, shown);
                 });
+
+            // 国服移植：技能目标开关（仅本机傀儡，且仅在 HMapSync 隔离期间）
+            ImGui.SameLine();
+            var isolated = _spawn.ServerIsolated?.Invoke() == true;
+            var canTarget = isolated && (_stageAll || _spawn.IsOriginated(idx));
+            var skillTarget = _spawn.IsSkillTarget(idx);
+            using (new Disabled(!canTarget))
+                if (ImGui.Checkbox("技能目标", ref skillTarget))
+                    ForSubject(target, a => _spawn.SetSkillTarget((ushort)a.ObjectIndex, skillTarget));
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                ImGui.SetTooltip(!isolated ? "只能在 HMapSync 已加载的地图中使用（需要支持此功能的 HMapSync-CN）。"
+                               : !canTarget ? "这是其他玩家的傀儡，不能设为技能目标。"
+                               : "变为可选中的敌对目标，用来施放需要目标的技能。不计算伤害。");
         }
 
         // Raw timeline id (power users)
@@ -593,9 +615,14 @@ public sealed partial class MainWindow
         return SpawnRequest.Queued;
     }
 
+    // 国服移植：BNpcName 541“木人”、13078“老朽的木人”；5459 是“+ 生成”里木人按钮用的外观。
+    private const uint TrainingDummyBase = 5459;
+    private static bool IsTrainingDummy(MobRow row) => row.Source == NpcSource.Battle && row.NameId is 541 or 13078;
+
     private void SpawnNow(MobRow? row, bool paced)
     {
         var p = row is null ? SpawnBlankPuppet() : SpawnPuppetAs(row);
+        if (p != null && row != null && IsTrainingDummy(row)) _spawn.SetSkillTarget((ushort)p.ObjectIndex, true);   // 未隔离时不生效
         if (p != null) SelectPuppet((ushort)p.ObjectIndex);   // the new puppet becomes the Stage's subject
         if (paced) _nextSpawnAt = Environment.TickCount64 + SpawnGapMs;
     }

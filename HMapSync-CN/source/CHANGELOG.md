@@ -5,6 +5,12 @@ All notable changes to HMapSync (HMS) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0.0] - 2026-12-22 (HMapSync-CN, in development)
+
+### Added
+
+- **IPC `HMSync.IsServerIsolated`** (provider 1.1) returns true while the packet filter is suppressing outbound traffic. HDM-CN uses it to allow targetable puppets only on a loaded virtual map.
+
 ## [1.5.0.0] - 2026-12-09 (HMapSync-CN, in development)
 
 ### Changed

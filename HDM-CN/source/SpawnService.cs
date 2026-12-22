@@ -9,6 +9,7 @@ using ClientObjectManager = FFXIVClientStructs.FFXIV.Client.Game.Object.ClientOb
 using ObjectKind = FFXIVClientStructs.FFXIV.Client.Game.Object.ObjectKind;
 using BattleNpcSubKind = FFXIVClientStructs.FFXIV.Client.Game.Object.BattleNpcSubKind;
 using ObjectTargetableFlags = FFXIVClientStructs.FFXIV.Client.Game.Object.ObjectTargetableFlags;
+using TargetSystem = FFXIVClientStructs.FFXIV.Client.Game.Control.TargetSystem;
 using CopyFlags = FFXIVClientStructs.FFXIV.Client.Game.Character.CharacterSetupContainer.CopyFlags;
 
 namespace HDM;
@@ -162,6 +163,14 @@ public sealed unsafe class SpawnService : IDisposable
     // the possession-ownership gate: on the DM's client their puppet is originated and possessable; on every
     // OTHER client the same puppet is a mirror (absent here), so by default only its originator can drive it.
     private readonly HashSet<ushort> _originated = [];
+
+    // 国服移植：可作为技能目标的傀儡（全局索引 → 改动前的状态；null = 已请求，等绘制就绪后再写入）。
+    private readonly Dictionary<ushort, TargetOriginal?> _skillTargets = new();
+    private readonly record struct TargetOriginal(BattleNpcSubKind SubKind, byte Battalion, bool Hostile, uint Health, uint MaxHealth);
+    private const byte EnemyBattalion = 4; // 与木人 BNpcBase 5459 的 Battalion 相同
+
+    /// <summary>服务器隔离是否生效（HMapSync 的封包过滤正在拦截上行封包）。由 Plugin 设置；未设置视为未隔离。</summary>
+    public Func<bool>? ServerIsolated { get; set; }
 
     // Lifecycle signals for the IPC layer (HdmIpc subscribes). Kept as plain C# events so SpawnService stays
     // self-contained — it never references the provider. PuppetReadyEvent fires once a puppet is drawn+guised
@@ -419,6 +428,7 @@ public sealed unsafe class SpawnService : IDisposable
     // mid-poll. Cheap when idle (the list is empty the moment spawns settle).
     private void OnUpdate(IFramework _)
     {
+        UpdateSkillTargets();
         if (_readyJobs.Count == 0) return;
         for (var i = _readyJobs.Count - 1; i >= 0; i--)
         {
@@ -519,6 +529,9 @@ public sealed unsafe class SpawnService : IDisposable
         // recycled index (OnUpdate would also self-drop it next tick via the _spawned check, but a despawn
         // this frame plus an immediate re-spawn into the same slot could otherwise race — drop it now).
         _readyJobs.RemoveAll(j => j.GlobalIndex == globalIndex);
+
+        // 删除对象前清掉目标系统里指向它的指针，否则游戏下一帧会访问已释放的对象。
+        SetSkillTarget(globalIndex, false);
 
         // Drop ALL per-index tracking BEFORE freeing the slot, so a recycled index can't inherit a stale
         // model / offset / hide / in-flight redraw (guise) or a stuck speed-pin / replay loop (anim) from
@@ -640,6 +653,91 @@ public sealed unsafe class SpawnService : IDisposable
         SetRotation(globalIndex, MathF.Atan2(dx, dz)); // FFXIV yaw: atan2(dx, dz)
     }
 
+    // ---- 技能目标（国服移植）----------------------------------------------------------------------------
+    // 让傀儡变成可选中的敌对目标，这样 HMapSync 虚拟地图里需要目标的技能也能放出来。只有服务器隔离生效时才允许：
+    // 隔离时技能请求不会离开客户端；没有隔离就会把不存在的目标发给服务器，所以隔离一失效就立即全部撤销。
+    // 只对本机生成的傀儡开放，不涉及他人傀儡的镜像。
+
+    /// <summary>这个傀儡当前是否被设为技能目标。</summary>
+    public bool IsSkillTarget(ushort globalIndex) => _skillTargets.ContainsKey(globalIndex);
+
+    /// <summary>开关傀儡的技能目标状态。开启需要服务器隔离，且傀儡由本机生成；返回操作后是否为目标。</summary>
+    public bool SetSkillTarget(ushort globalIndex, bool on)
+    {
+        if (on)
+        {
+            if (!IsOriginated(globalIndex) || ServerIsolated?.Invoke() != true) return IsSkillTarget(globalIndex);
+            _skillTargets.TryAdd(globalIndex, null);   // UpdateSkillTargets 在绘制就绪后写入
+            return true;
+        }
+
+        if (!_skillTargets.Remove(globalIndex, out var original)) return false;
+        if (_identity.TryGetValue(globalIndex, out var id)) ReleaseTargetPointers(id.Address);
+        if (original is not { } o || !IsStillOurs(globalIndex)) return false;
+        var native = (CSCharacter*)ResolvePuppet(globalIndex);
+        if (native == null) return false;
+        native->GameObject.TargetableStatus &= ~ObjectTargetableFlags.IsTargetable;
+        native->GameObject.BattleNpcSubKind = o.SubKind;
+        native->CharacterData.Battalion = o.Battalion;
+        native->CharacterData.IsHostile = o.Hostile;
+        native->CharacterData.Health = o.Health;
+        native->CharacterData.MaxHealth = o.MaxHealth;
+        return false;
+    }
+
+    // 每帧：隔离失效就全部撤销；否则给绘制就绪的目标写入（并维持）可选中 + 敌对状态。
+    private void UpdateSkillTargets()
+    {
+        if (_skillTargets.Count == 0) return;
+        if (ServerIsolated?.Invoke() != true)
+        {
+            _log.Information($"Spawn: server isolation ended — {_skillTargets.Count} skill target(s) switched off.");
+            foreach (var idx in new List<ushort>(_skillTargets.Keys)) SetSkillTarget(idx, false);
+            return;
+        }
+
+        foreach (var idx in new List<ushort>(_skillTargets.Keys))
+        {
+            if (_readyJobs.Exists(j => j.GlobalIndex == idx)) continue;   // 还在生成，等绘制就绪
+            if (!IsStillOurs(idx)) continue;                              // 槽位已被回收；换图清理会移除
+            var native = (CSCharacter*)ResolvePuppet(idx);
+            if (native == null) continue;
+
+            if (_skillTargets[idx] is null)
+            {
+                _skillTargets[idx] = new TargetOriginal(native->GameObject.BattleNpcSubKind, native->CharacterData.Battalion,
+                    native->CharacterData.IsHostile, native->CharacterData.Health, native->CharacterData.MaxHealth);
+                _log.Information($"Spawn: puppet obj#{idx} is now a skill target.");
+            }
+            native->GameObject.BattleNpcSubKind = BattleNpcSubKind.Combatant;
+            native->GameObject.TargetableStatus |= ObjectTargetableFlags.IsTargetable;
+            native->CharacterData.Battalion = EnemyBattalion;
+            native->CharacterData.IsHostile = true;
+            // 血量为 0 会被当成已死亡而无法攻击；不模拟伤害，只保证非 0。
+            if (native->CharacterData.MaxHealth == 0) native->CharacterData.MaxHealth = 1;
+            if (native->CharacterData.Health == 0) native->CharacterData.Health = native->CharacterData.MaxHealth;
+        }
+    }
+
+    // 清掉目标系统里指向这个地址的指针，并清空扫描列表（游戏下一次扫描会从对象表重建）。只比较地址，不解引用。
+    private static void ReleaseTargetPointers(nint address)
+    {
+        var ts = TargetSystem.Instance();
+        if (ts == null || address == nint.Zero) return;
+        var obj = (CSGameObject*)address;
+        if (ts->Target == obj) { ts->Target = null; ts->TargetObjectId = default; }
+        if (ts->SoftTarget == obj) ts->SoftTarget = null;
+        if (ts->FocusTarget == obj) ts->FocusTarget = null;
+        if (ts->MouseOverTarget == obj) ts->MouseOverTarget = null;
+        if (ts->MouseOverNameplateTarget == obj) ts->MouseOverNameplateTarget = null;
+        if (ts->PreviousTarget == obj) ts->PreviousTarget = null;
+        if (ts->GPoseTarget == obj) ts->GPoseTarget = null;
+        ts->TargetableObjectsOnScreen.Length = 0;
+        ts->ObjectFilterArray1.Length = 0;
+        ts->ObjectFilterArray2.Length = 0;
+        ts->ObjectFilterArray3.Length = 0;
+    }
+
     // A zone change frees every spawned actor WITH the old zone, and the new zone recycles those object
     // indices. So DROP tracking without deleting — a delete now would target whatever the new zone put in
     // those slots (Brio's critical guard). GuiseService/HumanGuise clear their own per-index tracking on
@@ -665,6 +763,10 @@ public sealed unsafe class SpawnService : IDisposable
             try { PuppetRemovedEvent?.Invoke(kv.Key, kv.Value); }
             catch (Exception e) { _log.Error(e, $"Spawn: PuppetRemovedEvent (bulk) for puppet obj#{kv.Key} threw."); }
         }
+        // 对象可能已随旧地图释放：只按地址比较并清指针，不访问对象本身。
+        foreach (var idx in _skillTargets.Keys)
+            if (_identity.TryGetValue(idx, out var id)) ReleaseTargetPointers(id.Address);
+        _skillTargets.Clear();
         _slotByIndex.Clear();
         _spawned.Clear();
         _identity.Clear();
@@ -692,6 +794,7 @@ public sealed unsafe class SpawnService : IDisposable
         foreach (var idx in new List<ushort>(_spawned))
         {
             if (IsStillOurs(idx)) { Despawn(idx); deleted++; continue; }
+            if (_skillTargets.Remove(idx) && _identity.TryGetValue(idx, out var gone)) ReleaseTargetPointers(gone.Address);
             _guise.Forget(idx); _humanGuise.Forget(idx); _anim.Forget(idx);
             _spawned.Remove(idx);
             _identity.Remove(idx);

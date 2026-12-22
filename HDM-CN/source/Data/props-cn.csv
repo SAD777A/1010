@@ -1,0 +1,687 @@
+# 国服移植：props.csv 道具英文名到简体中文的人工译名（游戏表里没有这些过场道具的名字）。
+# 英文名须与 props.csv 完全一致；上游重新生成 props.csv 后，缺译名的道具仍显示英文。
+Name,NameCn
+1/4th of a Pie,四分之一块派
+3/4ths of a Pie,四分之三块派
+9S' blindfold,9S 的眼罩
+A Moogle,莫古力
+Adventurers Guild Decal,冒险者行会徽记
+Aesthetician Scissors,美容师剪刀
+Aether Compass,以太罗盘
+Aetheryte Shard,以太之光碎片
+Airship steering wheel,飞空艇舵轮
+Alchemical Phial,炼金药瓶
+Alchemical Tools,炼金工具
+Alcohol Mixer,调酒壶
+Alien Plant Thing,异形植物
+Alisae's Clay Porxie,阿莉塞的黏土仙子猪
+Allagan Cube,亚拉戈立方体
+Altima Stone,阿尔蒂玛之石
+Ancient Mask,古代人面具
+Anogg's Left Glove,阿诺格的左手套
+Anogg's Right Glove,阿诺格的右手套
+Anogg's Turban,阿诺格的头巾
+Apple,苹果
+Arbert's Axe of Light,阿尔伯特的光之斧
+Arcane Plug,奥术插栓
+Archon Burger,贤人汉堡
+Archon Egg,预言蛋
+Archon Loaf Bread Slice,贤人面包片
+Arm Guard,护臂
+Arrow,箭
+Ascalon,圣剑阿斯卡隆
+Ascian Hood,无影兜帽
+Ascian Martyr's Mask,无影殉道者面具
+Ascian Mask,无影面具
+AST Soulstone,占星术士之证
+Astrology plate?,占星盘（？）
+Axe,斧头
+Azem Stone,阿谢姆之石
+Baby,婴儿
+Bag of Pumpkins,一袋南瓜
+Bamboo Blowgun,竹吹箭筒
+Basket,篮子
+Basket of Fruit,水果篮
+Basket of Fruits,水果篮 2
+Basket with Flowers,花篮
+Basket with Potatoes and Tomatoes,装着土豆和番茄的篮子
+Baskets on a Stick,扁担挑篮
+Big Bomb,大炸弹
+Big Egg,大蛋
+Big Hammer,大锤
+Big Hunk of Ore,大块矿石
+Black Ball,黑球
+Black Potion,黑色药水
+Black Pouch,黑色小袋
+Black Tipped Arrow,黑头箭
+Blank Robot Face Screen,机器人脸屏（空白）
+BLM Soulstone,黑魔法师之证
+Block of Stone,石块
+Block of Wood,木块
+BLU Soulstone,青魔法师之证
+Blue Allagan Orb,蓝色亚拉戈宝珠
+Blue Gem,蓝宝石
+Blue Gem set in Gold,金镶蓝宝石
+Blue Glass Bottle,蓝色玻璃瓶
+Blue Orb,蓝色宝珠
+Blue Phial,蓝色药瓶
+Blue Potion,蓝色药水
+Blue Potion 2,蓝色药水 2
+Blue Robot Face (Angry),蓝色机器人脸（生气）
+Blue Robot Face (Blank),蓝色机器人脸（空白）
+Blue Robot Face (Confused),蓝色机器人脸（困惑）
+Blue Robot Face (Neutral),蓝色机器人脸（平静）
+Blue Robot Face (Surprised),蓝色机器人脸（惊讶）
+Blue Sealed Book,蓝色封印之书
+Blue Signet Ring,蓝色印章戒指
+Bom Boko Taiyaki,分福鲷鱼烧
+Bombard,射石炮
+Bottle of Wine,一瓶葡萄酒
+Bottle on a Rope,绳系瓶子
+Bouquet of Flowers,花束
+Bouquet of Lillies,百合花束
+Bouquet of White Flowers,白花花束
+Bowl of Rice,一碗米饭
+Bowl of Salad,一碗沙拉
+Bowl of Soup (Empty),汤碗（空）
+Bowl of Soup (Orange),一碗汤（橙）
+Bowl of Soup (Red),一碗汤（红）
+Bowl/Wok,碗 / 炒锅
+Branch,树枝
+Branches with Leaves,带叶树枝
+Brass Key?,黄铜钥匙（？）
+Brass Mug,黄铜杯
+Brass Mug with Lime,加青柠的黄铜杯
+BRD Soulstone,吟游诗人之证
+Bread Bun,小圆面包
+Broken Crystal of Light (Pink),破碎的光之水晶（粉）
+Broken Crystal of Light (White),破碎的光之水晶（白）
+Broken Garlean Sword,断裂的加雷马剑
+Broken Kickumbob Machine Part,破损的机械零件
+Broken Memory Crystal (Top),破碎的记忆水晶（上半）
+Broken Omicron Leg,断裂的奥密克戎腿
+Broom,扫帚
+Brown Pouch,棕色小袋
+Bullet,子弹
+Bullet Casing,弹壳
+Bunch of Green Bananas,一串青香蕉
+Bundle of Reeds (Green),一捆芦苇（绿）
+Bundle of Reeds (Tan),一捆芦苇（黄褐）
+Burlap Bag,麻布袋
+Burlap Sack,麻袋
+Burlap Sack Pile,一堆麻袋
+Cait Sith Wine,凯特西葡萄酒
+Cake Slice,一块蛋糕
+Calling Card,名片
+Cannon ramrod,炮管通条
+Card Spread,一手扑克牌
+Carrot,胡萝卜
+Cat Crate,猫箱
+Chain,锁链
+Charred Book,烧焦的书
+Cheese Slice,奶酪片
+Chicken Wing,鸡翅
+Chocolate Heart,心形巧克力
+Chopsticks,筷子
+Chunk of Auracite,圣石碎块
+Chunk of Wall,墙块
+Cid's Locket Necklace,西德的吊坠项链
+Circlet,头环
+City of Gold Key,黄金城钥匙
+Cockpit Chair,驾驶座
+Cocoon,茧
+Coffee Biscuit,咖啡饼干
+Coffee Cup,咖啡杯
+Coffee Cup (Light),咖啡杯（浅色）
+Coiled Necklace,盘绕项链
+Coin,硬币
+Colorful Present Stack,一摞彩色礼物
+Comb,梳子
+Conductor's Baton,指挥棒
+Constellation Crystal,星座水晶
+Cooking Items,烹饪用具
+Cooking Ladle,汤勺
+Cooking Whisk,打蛋器
+Corked Alcohol Bottle,软木塞酒瓶
+Corked Rose Alcohol Bottle,软木塞玫瑰酒瓶
+Count Edmont's Walking Stick,埃德蒙·德·福尔唐伯爵的手杖
+Crate,木箱
+Crate of Rubble,一箱碎石
+Crest or armor piece?,纹章或护甲碎片（？）
+Crown/Circlet,王冠 / 头环
+Crystal,水晶
+Crystal Coffer (Dim),水晶匣（暗）
+Crystal Coffer (Glow),水晶匣（发光）
+Crystal Coffer w/ Blood (Glow),带血的水晶匣（发光）
+Crystal Exarch's Hood,水晶公的兜帽
+Crystal Focus,水晶法器
+Crystal of Light (Corrupted),光之水晶（污染）
+"Crystal of Light, Auracite",光之水晶（圣石）
+"Crystal of Light, Darkness",光之水晶（暗）
+"Crystal of Light, Earth",光之水晶（土）
+"Crystal of Light, Grey",光之水晶（灰）
+"Crystal of Light, Ice",光之水晶（冰）
+"Crystal of Light, Lightning",光之水晶（雷）
+"Crystal of Light, Water",光之水晶（水）
+"Crystal of Light, Wind",光之水晶（风）
+Crystal tear,水晶之泪
+Cup,杯子
+Cut Block of Stone,切好的石块
+Cymbal,钹
+Decorated Flintlock,装饰燧发枪
+Deep Blue Phial,深蓝色药瓶
+Demon Head,恶魔头颅
+Deudalaphon Stone,丢达拉丰之石
+Discarded Face Mask,丢弃的面罩
+DNC Soulstone,舞者之证
+Doman Suketa,多玛竹简
+Dragon Scale,龙鳞
+DRG Soulstone,龙骑士之证
+DRK Soulstone,暗黑骑士之证
+Dwarven Helm,矮人头盔
+Dwarven Helmet,矮人头盔 2
+Earthenware Bottle,陶瓶
+Earthenware Mug,陶杯
+Easter Egg,彩蛋
+Egg Slice,鸡蛋片
+Electrope Block,雷转质块
+Elidibus Stone,艾里迪布斯之石
+Elpis Flower,厄尔庇斯之花
+Elpis Flower - Gold 2,厄尔庇斯之花（金 2）
+Emet-Selch Stone,爱梅特赛尔克之石
+Emmeroloth Stone,艾默洛罗斯之石
+Emperor Varis’ Helmet,瓦厉斯皇帝的头盔
+Empty Bowl,空碗
+Empty Glass,空玻璃杯
+Empty Lunch Sack,空午餐袋
+Engraved Sword Blade,刻纹剑刃
+Enormous Painter’s Brush,巨大画笔
+Envelope (Open),信封（拆开）
+Envelope (Turali),图拉尔信封
+Eternity Ring,永恒之戒
+Ewer,水壶
+Eye of Nidhogg,尼德霍格之眼
+Fall Guys Crown,糖豆人王冠
+Fancy Fan,华丽扇子
+Fandaniel Stone,法丹尼尔之石
+Feather Quill,羽毛笔
+Fish,鱼
+Flatbread,薄饼
+Flatbread (Heart),心形薄饼
+Flintlock Pistol,燧发手枪
+Floating platform or drone?,浮游平台或无人机（？）
+Flute,长笛
+Forge Hammer,锻造锤
+Fork,叉子
+Fried Fish,炸鱼
+Fruit,水果
+G-Saviour MIRV,G-Saviour 多弹头导弹
+G-Saviour MIRV Warheads,G-Saviour 多弹头导弹弹头
+G-Saviour Missile,G-Saviour 导弹
+G-Warrior Controller,G-Warrior 控制器
+Gae Bolg,穿心枪盖博尔格
+Galleas wheel,大帆船舵轮
+Garlean armour fragment,加雷马护甲碎片
+Garlean Decal,加雷马徽记
+"Garlean Map Marker, Red",加雷马地图标记（红）
+Garlean Sword Blade Fragment,加雷马剑刃碎片
+Gem Cube (Aqua),宝石方块（水蓝）
+Gem Cube (Blue),宝石方块（蓝）
+Gem Cube (Green),宝石方块（绿）
+Gem Cube (Multi),宝石方块（多色）
+Gem Cube (Orange),宝石方块（橙）
+Gem Cube (Red),宝石方块（红）
+Gem Cube (Yellow),宝石方块（黄）
+Giant Armor Plate,巨大装甲板
+Giant Blue Carrot,巨型蓝胡萝卜
+Giant Canister,巨型罐
+Giant Carrot,巨型胡萝卜
+Giant Flan,巨型布丁
+Giant Pipe,巨型管子
+Giant Red Carrot,巨型红胡萝卜
+Giant Sword,巨剑
+Giant Yellow Carrot,巨型黄胡萝卜
+Gigantic Meol,巨型美奥尔
+Gigantic Sword,超巨剑
+Gil Coin,金币
+Gladiator Sword,剑术士之剑
+Glass w/ Orange Liquid and Straw,插吸管的橙色饮料
+Glass with Blue Juice,一杯蓝色果汁
+Glass with Caramel Drink,一杯焦糖饮料
+Glass with Green Liquid,一杯绿色饮料
+Glass with Milk,一杯牛奶
+Glass with Purple Juice,一杯紫色果汁
+Glass with Red Juice,一杯红色果汁
+Glass with Yellow Juice,一杯黄色果汁
+Glasses,眼镜
+Gleaner's Backpack,拾穗人背包
+Glowing Astrologian Card,发光的占星卡
+Glowing Banana,发光的香蕉
+Glowing Blue Orb,发光的蓝色宝珠
+Glowing Blue Teardrop,发光的蓝色泪滴
+Glowing Canister,发光的罐子
+Glowing Cyan Mushroom,发光的青色蘑菇
+Glowing Fragment of Rock,发光的岩石碎片
+Glowing Horn,发光的角
+Glowing pendant,发光的吊坠
+Glowing Staff,发光的法杖
+Gnath Pot,骨颌族罐
+Goblet,高脚杯
+Golbez's Helmet,高贝扎的头盔
+Gold Saucer Hammer,金碟锤
+Golden Key,金钥匙
+Golden Pouch,金色小袋
+"Golden Ring, Red Gem",镶红宝石的金戒指
+Green Fruit,绿色水果
+Green Gem,绿宝石
+Green wine bottle,绿色酒瓶
+Grey Ball,灰球
+Grey Beret,灰色贝雷帽
+Grub,幼虫
+Gunblade Soulstone,绝枪战士之证
+Hades Mask,哈迪斯面具
+Hair Brush,发梳
+Half a Dumping,半个饺子
+Half a Dumpling,半个饺子 2
+Half of DRK Soulstone,半块暗黑骑士之证
+Halmarut Stone,哈尔马鲁特之石
+Hammer,锤子
+Hanami Dango,赏花团子
+Hancock's Glasses,汉考克的眼镜
+Hand Plane,手刨
+Handgun,手枪
+Hannish Fabric Rolls,拉札罕布卷
+Hannish Rotating Grinder Top,拉札罕旋转磨盘顶
+Harp,竖琴
+Helmet,头盔
+"Helmet, Dragoon?",龙骑士头盔（？）
+Hingan Brush,东洋毛笔
+Hingan Card 1,东洋纸牌 1
+Hingan Card 2,东洋纸牌 2
+Hingan Card 3,东洋纸牌 3
+Hingan Scroll,东洋卷轴
+Horn,角
+Horn from Zenos’ Helmet,芝诺斯头盔上的角
+"Horn-shaped Crystal, Blue",角状水晶（蓝）
+"Horn-shaped Crystal, Green",角状水晶（绿）
+"Horn-shaped Crystal, Red",角状水晶（红）
+Horned Helmet,有角头盔
+Hot Iron in Tongs,火钳夹着的烙铁
+Hraesvelgr,赫拉斯瓦尔格
+Hraesvelgr’s Eye,赫拉斯瓦尔格之眼
+Huge Rolled Tatami,卷起的大榻榻米
+Hythlodaeus' Arrow,希斯拉德的箭
+Icicle Necklace,冰柱项链
+Igeyorhm Stone,以格约姆之石
+Il Mheg Looking Grass,伊尔美格的窥镜草
+Immortal Flames Decal,恒辉队徽记
+Immortal Flames Flag,恒辉队旗帜
+Imperial Grenade,帝国手榴弹
+Imperial Handgun,帝国手枪
+Imperial Pot Helm,帝国锅盔
+Imperial Remote Switch,帝国遥控开关
+Jack Cookie,南瓜灯饼干
+Japanese Bell,日式铃铛
+Japanese Cask,日式酒桶
+Japanese Fan,折扇
+Japanese hat,日式斗笠
+Japanese Smoking Pipe,日式烟管
+Juggling Items,杂耍道具
+Kairos,凯洛斯
+Katana,武士刀
+Knife,小刀
+Knocked Out Namazu,晕倒的鲶鱼精
+Koban,小判金币
+Konogg's Turban,科诺格的头巾
+Konogg's Turban Feathers,科诺格的头巾羽饰
+Krile's Earring,可露儿的耳环
+Kunai,苦无
+Lahabrea Stone,拉哈布雷亚之石
+Lantern,提灯
+Large Box of Crystals,一大箱水晶
+Large Box of Hay,一大箱干草
+Large Box of Potions,一大箱药水
+Large Briefcase,大公文包
+Large Fish,大鱼
+Large Glass Gem,大玻璃宝石
+Large Pot,大锅
+Large Rolled Papers,大卷纸
+Large Ronkan Disc,大型隆卡圆盘
+Large Stick,大棍子
+Large wooden Spike,大木桩
+Large Wooden Spoon,大木勺
+Length of Rope,一段绳子
+Letter (Turali),图拉尔信件
+Letter or note,信件或便条
+Lightbulb (Blue),灯泡（蓝）
+Lightbulb (Orange),灯泡（橙）
+Lightbulb (Red),灯泡（红）
+Lightbulb (Yellow),灯泡（黄）
+Lipstick,口红
+Loghrif Stone,阿洛格里夫之石
+Long Rock,长石条
+Loom reed,织布机筘
+Lugae Head,卢格头颅
+Lump of Clay,一团黏土
+Lute,鲁特琴
+Machinist Ammo Pack,机工士弹药包
+Machinist Satellite Beam Turret,机工士卫星光束炮台
+Maelstrom Decal,黑涡团徽记
+Maelstrom Flag,黑涡团旗帜
+Magitek Projectile?,魔导弹（？）
+Map Marker,地图标记
+Mask,面具
+Mask of Azuro,蓝色假面
+Massive Gear,巨型齿轮
+Mate Cup,马黛茶杯
+Matoya's Staff,玛托雅的法杖
+MCH Soulstone,机工士之证
+Meat Chunk,肉块
+Memoriam Crystal (Dark),记忆水晶（暗）
+Memoriam Crystal (Dim),记忆水晶（微光）
+Memoriam Crystal (Glow),记忆水晶（发光）
+Menu/Flier,菜单 / 传单
+Meol,美奥尔
+Metal Bucket,铁桶
+Metal Cage,铁笼
+Metal Cup,金属杯
+Metal Mug,金属马克杯
+Metal Phial,金属药瓶
+Metal Spear or Lance,金属长枪
+Meyhane Cup,酒房杯
+Minor Ascian Mask,低阶无影面具
+Missile,导弹
+Mitarashi Dango,御手洗团子
+Mitron Stone,米特隆之石
+Mitron's Mask,米特隆的面具
+MNK Soulstone,武僧之证
+Moenbryda’s Aether Siphon,穆恩布瑞达的以太吸取器
+Morin Khuur Base,马头琴底座
+Morin Khuur Fiddle,马头琴
+Morpho Totrm,蓝闪蝶图腾
+Muffin,松饼
+Multi Scoop Ice Cream Cone,多球冰淇淋甜筒
+Mushroom,蘑菇
+Nabriales Stone,那布里亚勒斯之石
+Nael van Darnus’ helmet,奈尔·范·达纳斯的头盔
+Nanamo's Tiara,娜娜莫的头冠
+Narwhal Totem,独角鲸图腾
+Necklace,项链
+Nero's Compass,尼禄的罗盘
+Nero's Scanner,尼禄的扫描仪
+New Years' Box,新年礼盒
+Niddhog's Eye,尼德霍格之眼 2
+Niddhog’s Eye,尼德霍格之眼 2
+NIN Soulstone,忍者之证
+Note,便条
+Note attached with Knife,用小刀钉着的便条
+Notepad,记事本
+Oar,船桨
+Odder Otter Taiyaki,獭獭鲷鱼烧
+Omicron Head,奥密克戎头部
+Onigiri,饭团
+Open Book,翻开的书
+Opera binoculars,歌剧望远镜
+Opera Glasses,观剧眼镜
+Ornate Sword,华丽的剑
+Ornate Tea Cup (Filled),华丽茶杯（满）
+Owl Totem,猫头鹰图腾
+Package,包裹
+Paint Brush,画笔
+Paint Can - Handle Down (Blue),油漆桶·提手放下（蓝）
+Paint Can - Handle Down (Red),油漆桶·提手放下（红）
+Paint Can - Handle Down (Teal),油漆桶·提手放下（青）
+Paint Can - Handle Down (White),油漆桶·提手放下（白）
+Paint Can - Handle Up (Blue),油漆桶·提手竖起（蓝）
+Paint Can - Handle Up (Red),油漆桶·提手竖起（红）
+Paint Can - Handle Up (Teal),油漆桶·提手竖起（青）
+Paint Can - Handle Up (White),油漆桶·提手竖起（白）
+Painter’s Brush,画家的笔刷
+Palm Leaf,棕榈叶
+Pangolin Totem,穿山甲图腾
+Paper,纸
+Paper bag,纸袋
+Paper Pinwheel,纸风车
+Pashtarot Stone,帕修塔洛特之石
+Perfume Bottle,香水瓶
+Persimmon,柿子
+Person-sized planet?,人形大小的星球（？）
+Pictomancer Job Stone,绘灵法师之证
+Piece of Flatbread,一块薄饼
+Piece of Gaius' Helm,盖乌斯的头盔碎片
+Pink Bento,粉色便当
+Pitchfork,干草叉
+Pizza,披萨
+Plate,盘子
+Plate (Ornate),华丽盘子
+PLD Soulstone,骑士之证
+Pod 054,辅助机 054
+Pole,长杆
+Pommander,魔器
+Pork Chop,猪排
+Pork Chop (Eaten),猪排（吃过）
+Pork Chop Bone,猪排骨头
+Poro Rogo Card,波罗·罗格卡
+Porridge?,粥（？）
+Poster,海报
+Pot,锅
+Potion,药水
+Pouch,小袋
+Present,礼物
+Prybar,撬棍
+Pure Black Orb,纯黑宝珠
+Purple Flower,紫花
+Purple Phial,紫色药瓶
+Purple Robot Face (Angry),紫色机器人脸（生气）
+Purple Robot Face (Neutral),紫色机器人脸（平静）
+Quarter of a Dumpling,四分之一个饺子
+Quill (Blue),羽毛笔（蓝）
+Rag,抹布
+Rak'Tika Owl Statue,拉凯提卡猫头鹰像
+Rake,耙子
+Rapier,刺剑
+Raubahn's Helmet,劳班的头盔
+Raubahn's Left Arm,劳班的左臂
+Ravana's Sword,罗波那之剑
+RDM Soulstone,赤魔法师之证
+Realm Reborn Red,新生红酒
+Reaper hood,钐镰客兜帽
+Reaper Soulstone,钐镰客之证
+Rectangular Crate,长方木箱
+Red Flask,红色烧瓶
+Red Gem,红宝石
+Red Glowing Crystal,发光的红水晶
+Red Japanese Umbrella,红色和伞
+Red Pot,红色锅
+Red Present with Hearts,爱心红礼物
+Red Tag,红色标签
+Red wine bottle,红酒瓶
+Reddish-Pink Ring,粉红戒指
+Regulator,调节器
+Regulator - Large,调节器（大）
+Regulator - Purple,调节器（紫）
+Regulus Van Hydrus' Sword,雷古拉·范·休著斯的剑
+Remote Detonator,遥控引爆器
+Reporter's Mask,记者面具
+Ring with huge gemstone,镶巨大宝石的戒指
+Rock,石头
+Rolled Paper,卷纸
+Rolled Up Map,卷起的地图
+Round Blue Gem,圆形蓝宝石
+Round Bullet,圆弹
+Royal Bracelet,王室手镯
+Royal Crown,王冠
+Rubber Tube?,橡胶管（？）
+Rusty Whatsit Machine Part,生锈的机械零件
+Sable Death Mask,黑色死亡面具
+Sack,袋子
+Sage Soulstone,贤者之证
+Sake Cup,酒盅
+"Sake cup, filled",酒盅（满）
+Salad,沙拉
+Salmon Sushi,三文鱼寿司
+SAM Soulstone,武士之证
+Samurai Blade (no handle),武士刀刃（无柄）
+Saucer,茶碟
+SCH Soulstone,学者之证
+Scorpion Totem,蝎子图腾
+Scraper,刮刀
+Scythe Head,镰刀刃
+Scythe Shaft,镰刀柄
+Sealed Barrel,密封木桶
+Sealed Envelope,封好的信封
+Seed from Grand Cosmos,大宇宙的种子
+Seraph,炽天使
+Serving Tray,托盘
+Serving Tray with Glasses,放着杯子的托盘
+Sharlayan Aetheric Control Interface,萨雷安以太控制终端
+Sharlayan Aetherometer Goggles,萨雷安以太计量护目镜
+Sharlayan Paper,萨雷安纸
+Sharlayan Transport Cart,萨雷安运输车
+Short Wooden Pole,短木杆
+Shortened Arrow,短箭
+Shoulderpad,护肩
+Shovel,铲子
+Sickle,镰刀
+Silver Bracelet,银手镯
+Silver Key,银钥匙
+Silver Mask,银面具
+Silver Tipped Arrow,银头箭
+Single Blue Flower,一朵蓝花
+Single Blue Lily,一朵蓝百合
+Single Red Lily,一朵红百合
+Single White Flower,一朵白花
+Single White Lily,一朵白百合
+Size Card?,尺寸卡（？）
+Skewer 2,烤串 2
+Skewered Meat,肉串
+Skyworker's Goggles,天穹工作护目镜
+Small Ball,小球
+Small Blue Cushion,蓝色小坐垫
+Small Log,小圆木
+Small Red Lantern,红色小灯笼
+Small Tankard,小啤酒杯
+Smelting Ladle,熔炼勺
+SMN Soulstone,召唤师之证
+Snowball,雪球
+Some type of Nut,某种坚果
+Sophias Sarcophagus,索菲娅的石棺
+Soul Vessel,魂器
+Sparrow Taiyaki,麻雀鲷鱼烧
+Spatula,锅铲
+Spearfishing Gig,刺鱼叉
+Sphene's Headpiece,斯菲因的头饰
+Spiked Halo,尖刺光环
+Split Round Bullet,裂开的圆弹
+Spoon,勺子
+Spraypaint,喷漆罐
+Spyglass,单筒望远镜
+Stack of Bamboo,一摞竹子
+Stack of Blankets,一摞毯子
+Stack of Logs,一摞圆木
+Stack of Posters,一摞海报
+Stack of Wood,一摞木头
+Star chart,星图
+Starbucks Coffee Cup (Black),外带咖啡杯（黑）
+Starbucks Coffee Cup (Purple),外带咖啡杯（紫）
+Stepstool,踏脚凳
+Stone Hammer,石锤
+Stone Tablet,石板
+Stuffed Moogle,莫古力玩偶
+Susano's Sword,须佐之男之剑
+Sylph Podling Cocoon,妖精族幼体茧
+Tablet with Gem (Turali),镶宝石的图拉尔石板
+Tablet without Gem (Turali),无宝石的图拉尔石板
+Taco,塔可
+Tall Lantern,高提灯
+Tankard,啤酒杯
+Tankard of Ale,一杯麦酒
+Tankard of Ale (Empty),麦酒杯（空）
+Tankard of Ale (No Handle),一杯麦酒（无把手）
+Target,靶子
+Tarnished Thingamajig Machine Part,褪色的机械零件
+Tea Cup,茶杯
+Tea Cup (Full),茶杯（满）
+Tea Cup with saucer,带茶碟的茶杯
+Teleportation Device (Dark),传送装置（暗）
+Test Tube,试管
+Thancred’s Gunblade,桑克瑞德的枪刃
+The Nullstone,虚无之石
+Thick Book 1,厚书 1
+Thick Book 2,厚书 2
+Thick Book 3,厚书 3
+Thin Book,薄书
+Three Multi Scoop Ice Cream,三个多球冰淇淋
+Tomestone (Poetics),亚拉戈诗学神典石
+Tomestone Phone,神典石（手持）
+Tongue,舌头
+Torn Forbidden Dissonance Wing,撕裂的禁忌之翼
+Torn Hraesvelgr's Wing,撕裂的赫拉斯瓦尔格之翼
+Tortilla with Meat,夹肉玉米饼
+Tortilla with Meat (Closed),夹肉玉米饼（卷起）
+Tray with Curry and Naan,放着咖喱和馕的托盘
+Tray with Glasses,放着玻璃杯的托盘
+Tray with Kebab,放着烤肉串的托盘
+Tray with Ngiri,放着握寿司的托盘
+Tray with Shakers and Bowl,放着调料瓶和碗的托盘
+Treasure Map,藏宝图
+Tropical Fish,热带鱼
+Tsukoyomi's Katana,月读命的刀
+"Tupsimati, Top part",图普西玛蒂（顶部）
+Twin Adder Decal,双蛇党徽记
+Twin Adders Flag,双蛇党旗帜
+Unknown Wooden Tool,未知木制工具
+Unlit Paper Lantern,未点亮的纸灯笼
+Urushi Jar,漆器罐
+Very Thick Book,超厚的书
+Viber Job Stone,蝰蛇剑士之证
+Vintage Wine Bottle,陈年酒瓶
+Vundu Totem,温杜族图腾
+Walnut,核桃
+WAR Soulstone,战士之证
+Warding Scale,守护之鳞
+Washcloth,毛巾
+Water Card,水之卡
+Water Flask,水壶 2
+Watering Can,洒水壶
+Western Wanted Poster,西部通缉令
+Wheelchair,轮椅
+White Ancient Mask,白色古代人面具
+White Auracite,白圣石
+White Auracite Shard,白圣石碎片
+White Ball,白球
+White Feather,白羽毛
+White Gemstone,白宝石
+White Glowing Orb,发光的白色宝珠
+white half orb,白色半球
+White Rock,白石头
+White Sealed Book,白色封印之书
+White Smoking Pipe,白色烟斗
+WHM Soulstone,白魔法师之证
+Wicker Tray,柳条托盘
+Wine Bottle,葡萄酒瓶
+Wine Cup,酒杯
+Wine Cup (White),酒杯（白）
+Wine Glass (Purple),葡萄酒杯（紫）
+Wine Jug,酒壶
+Withered Apple,干瘪的苹果
+Wooden Chest,木箱子
+Wooden mask,木面具
+Wooden Spoon,木勺
+Worn out/Cracked wooden mask,破旧开裂的木面具
+Wrench,扳手
+Written letter,写好的信
+Yasakani�no�Magatama,八尺琼勾玉
+Yellow Gem,黄宝石
+Yellow Glowing Crystal,发光的黄水晶
+Yellow Potion,黄色药水
+Yotsuyu's Mirror,夜露的镜子
+Zenos' Katana,芝诺斯的刀
+Zenos' Scythe,芝诺斯的镰刀
+Zenos' Sword Carrier,芝诺斯的剑架
+Zenos’ Eye FX,芝诺斯之眼特效
+Zenos’ Helmet,芝诺斯的头盔
+Zenos’ Sword Carrier: All swords,芝诺斯的剑架（全部剑）
+"Zenos’ Sword Hilt, Black",芝诺斯的剑柄（黑）
+"Zenos’ Sword Hilt, White",芝诺斯的剑柄（白）
+Zero's Hat,零的帽子

@@ -17,12 +17,15 @@ public enum PosePlay { Once, Hold, IntroHold }
 
 /// <summary>One named, playable library entry: a pose, gesture, warp or job skill. Ids stay internal (tooltip
 /// only) — the DM picks by name and group, never by timeline id.</summary>
+// 国服移植：En 为未精选事件姿势由键名生成的英文原名（Name 已换成 Data/pose-names-cn.csv 的中文名时），供搜索和旧宏兼容。
 public sealed record LibEntry(string Name, PosePlay Play, ushort Id, ushort HoldId, string Key, string Note = "",
-                              uint Icon = 0, HandProp? Prop = null);
+                              uint Icon = 0, HandProp? Prop = null, string En = "");
 
 /// <summary>A hand prop: a weapon-slot model (Set/Base/Variant) loaded into the main hand while posing — the way
-/// the game's own cutscene props work. From Data/props.csv (Anamnesis, MIT).</summary>
-public sealed record HandProp(string Name, ushort Set, ushort Base, ushort Variant, bool OffHand = false);
+/// the game's own cutscene props work. From Data/props.csv (Anamnesis, MIT).
+/// 国服移植：<see cref="Name"/> 为显示名（Data/props-cn.csv 的中文译名，缺译名时为英文），<see cref="En"/> 为
+/// props.csv 的英文原名，供搜索和 <c>PropOverrides</c> / <c>AutoPropRules</c> 按名查找。</summary>
+public sealed record HandProp(string Name, ushort Set, ushort Base, ushort Variant, bool OffHand = false, string En = "");
 
 /// <summary>A named group of entries ("Hurt & collapse", "Dragoon (DRG)").</summary>
 public sealed record LibGroup(string Name, IReadOnlyList<LibEntry> Items, uint JobId = 0);
@@ -64,7 +67,7 @@ public sealed class PoseLibrary
     /// <summary>Job-skill groups, one per job.</summary>
     public IReadOnlyList<LibGroup> JobSkills { get; }
 
-    /// <summary>Every hand prop (Data/props.csv), sorted by name — the "In hand" picker's list.</summary>
+    /// <summary>Every hand prop (Data/props.csv), sorted by display name (国服移植：按中文拼音) — the "In hand" picker's list.</summary>
     public IReadOnlyList<HandProp> Props { get; }
 
     private readonly IPluginLog? _log;
@@ -76,6 +79,7 @@ public sealed class PoseLibrary
         Poses = Array.Empty<LibGroup>();
         JobSkills = Array.Empty<LibGroup>();
         Props = LoadProps(System.IO.Path.Combine(dataDir, "props.csv"), log);
+        _poseNamesCn = LoadPoseNamesCn(System.IO.Path.Combine(dataDir, "pose-names-cn.csv"), log);
         try
         {
             foreach (var row in data.GetExcelSheet<ActionTimeline>())
@@ -262,10 +266,13 @@ public sealed class PoseLibrary
 
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var g in groups.Values) foreach (var e in g) names.Add(e.Name);
+        // 国服移植：英文原名按原逻辑单独去重，旧宏里的 "Stand talk (2)" 这类名字仍能对上同一个姿势。
+        var enNames = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
         foreach (var (stem, s) in byStem.OrderBy(kv => kv.Key, StringComparer.Ordinal))
         {
             LibEntry e;
-            var name = Pretty(stem);
+            var en = Pretty(stem);
+            var name = _poseNamesCn.GetValueOrDefault(Regex.Replace(stem, @"^event_(base_)?", "")) ?? en;
             if (s.Start != 0 && s.Loop != 0) e = new(name, PosePlay.IntroHold, s.Start, s.Loop, _keyById[s.Loop]);
             else if (s.Loop != 0) e = new(name, PosePlay.Hold, s.Loop, 0, _keyById[s.Loop]);
             else if (s.Plain != 0) e = new(name, s.Base ? PosePlay.Hold : PosePlay.Once, s.Plain, 0, _keyById[s.Plain]);
@@ -275,6 +282,9 @@ public sealed class PoseLibrary
             var unique = name;
             for (var n = 2; !names.Add(unique); n++) unique = $"{name} ({n})";
             if (unique != name) e = e with { Name = unique };
+            var enUnique = en;
+            for (var n = 2; !enNames.Add(enUnique); n++) enUnique = $"{en} ({n})";
+            if (enUnique != e.Name) e = e with { En = enUnique };
             var bare = Regex.Replace(stem, @"^event_(base_)?", "");
             if (Junk.IsMatch(bare)) continue;
             Add(GroupOf(bare), e);
@@ -498,6 +508,7 @@ public sealed class PoseLibrary
     private IReadOnlyList<HandProp> LoadProps(string path, IPluginLog log)
     {
         var list = new List<HandProp>(800);
+        var cn = LoadPropNamesCn(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path) ?? "", "props-cn.csv"), log);
         try
         {
             foreach (var line in System.IO.File.ReadLines(path))
@@ -511,14 +522,52 @@ public sealed class PoseLibrary
                     !ushort.TryParse(line.AsSpan(c3 + 1), out var v)) continue;
                 var name = line[..c1].Trim();
                 if (name.Length > 1 && name[0] == '"') name = name[1..^1].Replace("\"\"", "\"");
-                var p = new HandProp(name, s, b, v);
+                var p = new HandProp(cn.GetValueOrDefault(name) ?? name, s, b, v, En: name);
                 list.Add(p);
                 _propByName.TryAdd(name, p);
             }
-            log.Information($"PoseLibrary: {list.Count} hand props from {path}");
+            list.Sort((a, c) => DisplayOrder.Compare(a.Name, c.Name));
+            log.Information($"PoseLibrary: {list.Count} hand props from {path} ({list.Count(p => p.Name != p.En)} with a Chinese name)");
         }
         catch (Exception e) { log.Warning($"PoseLibrary: no hand props ({e.Message})."); }
         return list;
+    }
+
+    // 国服移植：中文名按拼音排序；运行环境没有 zh-CN 区域数据时退回序号排序。
+    private static readonly StringComparer DisplayOrder = CreateDisplayOrder();
+    private static StringComparer CreateDisplayOrder()
+    {
+        try { return StringComparer.Create(System.Globalization.CultureInfo.GetCultureInfo("zh-CN"), ignoreCase: true); }
+        catch (System.Globalization.CultureNotFoundException) { return StringComparer.OrdinalIgnoreCase; }
+    }
+
+    /// <summary>国服移植：读取 Data/props-cn.csv（Name,NameCn），英文原名 → 中文译名。缺文件时返回空表，道具显示英文。</summary>
+    private static Dictionary<string, string> LoadPropNamesCn(string path, IPluginLog log) => LoadNameMap(path, "Name,", log);
+
+    /// <summary>国服移植：读取 Data/pose-names-cn.csv（Stem,NameCn），姿势词干 → 中文名。缺文件时返回空表，姿势显示英文。</summary>
+    private static Dictionary<string, string> LoadPoseNamesCn(string path, IPluginLog log) => LoadNameMap(path, "Stem,", log);
+
+    private readonly Dictionary<string, string> _poseNamesCn;
+
+    /// <summary>两列 CSV（键,中文名）：跳过 # 注释和表头；键可能带引号和逗号，中文名不含逗号，取最后一个逗号之后。</summary>
+    private static Dictionary<string, string> LoadNameMap(string path, string header, IPluginLog log)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        try
+        {
+            foreach (var line in System.IO.File.ReadLines(path))
+            {
+                if (line.Length == 0 || line[0] == '#' || line.StartsWith(header, StringComparison.Ordinal)) continue;
+                var c = line.LastIndexOf(',');
+                if (c <= 0) continue;
+                var en = line[..c].Trim();
+                if (en.Length > 1 && en[0] == '"') en = en[1..^1].Replace("\"\"", "\"");
+                var zh = line[(c + 1)..].Trim();
+                if (en.Length > 0 && zh.Length > 0) map.TryAdd(en, zh);
+            }
+        }
+        catch (Exception e) { log.Warning($"PoseLibrary: no Chinese names from {System.IO.Path.GetFileName(path)} ({e.Message})."); }
+        return map;
     }
 
     // Auto-props (b27, combed against all 1,084 event keys). First an exact-stem override (stem = the key leaf without
@@ -533,7 +582,7 @@ public sealed class PoseLibrary
         //   stand_read2 has no NPC or quest using it; it takes stand_read's pairing.
         ["stand_read"] = "Thick Book 1|off", ["stand_read2"] = "Thick Book 1|off",
         ["stand_with_book"] = "Thick Book 1", ["chair_read"] = "Thick Book 1",
-        ["arcanist_reading"] = "w1709 b1 v1=Arcanist grimoire",
+        ["arcanist_reading"] = "w1709 b1 v1=秘术师魔导书",
         ["look_front_glasses"] = "Opera Glasses", ["look_up_glasses"] = "Opera Glasses",
         ["look_front_scope"] = "Spyglass", ["look_up_scope"] = "Spyglass", ["look_down_scope"] = "Spyglass",
         ["stand_memo_brush"] = "Hingan Brush", ["stand_memo_up_brush"] = "Hingan Brush",
@@ -635,8 +684,8 @@ public sealed class PoseLibrary
         var result = new Dictionary<string, HandProp>(StringComparer.Ordinal);
         try
         {
-            var nameByModel = new Dictionary<(ushort, ushort, ushort), string>();
-            foreach (var p in Props) nameByModel.TryAdd((p.Set, p.Base, p.Variant), p.Name);
+            var propByModel = new Dictionary<(ushort, ushort, ushort), HandProp>();
+            foreach (var p in Props) propByModel.TryAdd((p.Set, p.Base, p.Variant), p);
 
             // stem -> (npc count, model -> (main count, off count))
             var tally = new Dictionary<string, (int Npcs, Dictionary<(ushort, ushort, ushort), (int Main, int Off)> Models)>(StringComparer.Ordinal);
@@ -668,8 +717,10 @@ public sealed class PoseLibrary
                 // Noise floor: at least 2 NPCs and a fifth of the pose's NPCs hold it (a lone pose NPC counts).
                 if (t.Npcs > 1 && (holders < 2 || holders * 5 < t.Npcs)) continue;
                 var (set, bas, variant) = best.Key;
-                var name = nameByModel.GetValueOrDefault(best.Key) ?? $"w{set} b{bas} v{variant}";
-                result[stem] = new HandProp(name, set, bas, variant, OffHand: best.Value.Off > best.Value.Main);
+                var offHand = best.Value.Off > best.Value.Main;
+                result[stem] = propByModel.TryGetValue(best.Key, out var known)
+                    ? known with { OffHand = offHand }
+                    : new HandProp($"w{set} b{bas} v{variant}", set, bas, variant, offHand);
             }
             log.Information($"PoseLibrary: {result.Count} pose props from {rows} world NPCs ({tally.Count} poses NPCs stand in).");
             foreach (var check in new[] { "stand_read", "stand_with_book", "chair_read", "chair_read_eat" })

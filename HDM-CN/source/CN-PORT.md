@@ -1,4 +1,4 @@
-# HDM 国服移植说明（HDM-CN 1.0.9.2）
+# HDM 国服移植说明（HDM-CN 1.1.0.0）
 
 基于上游 HDM 1.0.9.1（The Enceladeum，提交 85492fb），适配国服客户端。插件显示名为 `HDM-CN`，`InternalName` 仍为 `HDM`，所以配置文件沿用原版；请勿与原版 HDM 同时启用。
 
@@ -10,6 +10,20 @@
 
 - `Directory.Build.props` 与 HMapSync-CN 相同，把 `DALAMUD_HOME` 指向 `%APPDATA%\XIVLauncherCN\addon\Hooks\dev`，引用国服 Dalamud / FFXIVClientStructs / Lumina。
 - `dotnet build -c Release`，输出 `bin\Release\HDM.dll`。
+
+## 1.1.0.0 技能目标与中文名
+
+- 手持道具名中文化：新增 `Data/props-cn.csv`（`Name,NameCn`），为 `props.csv` 的 684 个英文道具名提供人工译名。这些是过场专用的 w9xxx 模型，名字来自 Anamnesis，游戏表里没有对应条目（Item 表按模型只能对上 16 个，且一个模型对应多种食物），所以只能人工翻译。
+- `PoseLibrary.cs`：`HandProp.Name` 为显示名（中文，缺译名时为英文），新增 `HandProp.En` 保存英文原名；`PropOverrides`、`AutoPropRules` 仍按英文名查找，不受影响。道具列表按中文拼音排序；按 NPC 统计得到的自动道具直接沿用已加载的道具。
+- `MainWindow.cs`：“手持”下拉的搜索同时匹配中文名和英文原名，悬停显示英文原名。手持选择按模型保存（`prop:Set,Base,Variant`），旧配置不受影响。
+- 专有名词已按国服客户端表核对（Item / BNpcName / ENpcResident，与国际服英文表按行号对照）：人物和地名用官方译名，灵魂水晶用游戏内物品名“××之证”。国服表里查不到的少数名字（阿谢姆、帕修塔洛特、丢达拉丰、艾默洛罗斯等无影之石，图普西玛蒂、凯洛斯、八尺琼勾玉等）仍是常见译名。
+- 姿势名中文化：新增 `Data/pose-names-cn.csv`（`Stem,NameCn`），为 999 个未精选事件姿势中的 998 个提供人工译名（`aettch` 含义不明，保留英文）。情感动作表只能对上其中 8 个，所以同样是人工翻译。
+- `PoseLibrary.cs`：`LibEntry` 新增 `En`，保存由键名生成的英文原名；英文名按原逻辑单独去重（含 “(2)” 后缀），与 1.0.9.x 的英文名一致。
+- 技能目标：HMapSync 虚拟地图中，本机生成的傀儡可设为可选中的敌对目标，用来施放需要目标的技能（`SpawnService` 的 `SetSkillTarget` / `UpdateSkillTargets`）。只在 HMapSync-CN 的封包过滤生效时可用（IPC `HMSync.IsServerIsolated`），隔离结束立即撤销；不计算伤害。“+ 生成”新增“木人”按钮，生成的木人默认开启。队友端暂不同步技能目标。
+- `Plugin.cs`：隐藏傀儡头顶的内部名字（“Hdm Aa”）和图标，对象本身的名字不变（Glamourer 靠它识别傀儡）。
+- “绘制层脱落”警告附带角色状态（含 `ModelCharaId_2`），用于排查生成后仍是玩家模型的问题。
+- 主窗口标题由 `HDM v…` 改为 `HDM-CN v…`，与插件名一致；窗口 ID `###HDMMain` 不变，窗口位置和大小沿用。
+- `MainWindow.cs`：姿势搜索同时匹配中文名和英文原名；`/hdm play <名字>` 宏也接受英文原名，旧宏不受影响；悬停提示第一行显示英文原名。
 
 ## 1.0.9.2 同步上游
 
@@ -54,6 +68,7 @@
 
 ## 已知问题与限制
 
-- 没有精选翻译的姿势名（由动作键名自动生成的英文名）、跨怪物共用的模板 Boss 技能名、道具名仍为英文。
+- 跨怪物共用的模板 Boss 技能名仍为英文。上游重新生成 `props.csv` 后新增的道具、游戏更新后新增的事件姿势，在补上译名前显示英文。
+- 姿势和道具译名按键名或英文名人工翻译，个别动作可能与实际画面不完全对应。
 - 人形 NPC 的外观靠 Glamourer 套用，生成后要等 Glamourer 准备好才会变样。
 - “操控时隐藏自己”开启后操控傀儡，自己的角色会消失，按 Esc 或“解除操控”恢复。

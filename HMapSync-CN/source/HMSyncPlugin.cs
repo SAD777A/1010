@@ -174,7 +174,8 @@ public sealed partial class HMSyncPlugin : IDalamudPlugin, IBookmarkSceneHost
         detector = new LocalStateDetector(objectTable, dataManager, log);
         detector.DebugTrace = config.ShowDebugCommands;   // S328w: LOCOTRACE only when debug mode is on
         moniker = new MonikerService(pluginInterface, log);   // S328x: Moniker nameplate integration (optional; inert if absent)
-        hmsProvider = new HmsIpcProvider(pluginInterface, log, () => config.AccentColor);   // HMS→modules IPC (HMSync.* accent/version)
+        hmsProvider = new HmsIpcProvider(pluginInterface, log, () => config.AccentColor,
+            () => packetFilter is { IsActive: true });   // HMS→modules IPC (HMSync.* accent/version)
         npcVisibility = new NpcVisibilityService(objectTable, log);   // S328aa: NPC scene-cleanup (despawn / hide quest signs)
         stateCapture = new StateCaptureService(objectTable, framework, relay, detector, log);
         // (S328ag dirty-check toggle removed - change-detection is always on now.)

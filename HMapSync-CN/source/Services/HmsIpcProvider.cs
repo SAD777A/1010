@@ -27,21 +27,24 @@ public sealed class HmsIpcProvider : IDisposable
     // ApiMajor++ on a breaking change (removed/renamed gate, changed signature/semantics);
     // ApiMinor++ when an additive capability group lands (session context, transport lanes).
     private const uint ApiMajor = 1;
-    private const uint ApiMinor = 0;
+    private const uint ApiMinor = 1;   // 1.1: IsServerIsolated
 
     private static readonly float[] DefaultAccent = { 0.83f, 0.62f, 0.20f, 1f };   // gold — same default HMS + HDM ship
 
     private readonly IPluginLog log;
     private readonly Func<float[]?> accentSupplier;
+    private readonly Func<bool> serverIsolatedSupplier;
 
     private ICallGateProvider<(uint, uint)>? apiVersion;
     private ICallGateProvider<float[]>? getAccentColor;
+    private ICallGateProvider<bool>? isServerIsolated;
     private ICallGateProvider<object?>? accentChanged;   // push-only (SendMessage); no local handler registered
 
-    public HmsIpcProvider(IDalamudPluginInterface pi, IPluginLog log, Func<float[]?> accentSupplier)
+    public HmsIpcProvider(IDalamudPluginInterface pi, IPluginLog log, Func<float[]?> accentSupplier, Func<bool> serverIsolatedSupplier)
     {
         this.log = log;
         this.accentSupplier = accentSupplier;
+        this.serverIsolatedSupplier = serverIsolatedSupplier;
 
         try
         {
@@ -50,6 +53,11 @@ public sealed class HmsIpcProvider : IDisposable
 
             getAccentColor = pi.GetIpcProvider<float[]>("HMSync.GetAccentColor");
             getAccentColor.RegisterFunc(GetAccent);
+
+            // True while the packet filter is suppressing outbound traffic. HDM only makes puppets targetable then,
+            // so an action aimed at a client-only puppet can never reach the server.
+            isServerIsolated = pi.GetIpcProvider<bool>("HMSync.IsServerIsolated");
+            isServerIsolated.RegisterFunc(() => this.serverIsolatedSupplier());
 
             // Optional-but-recommended change ping: lets a subscriber refresh instantly instead of polling.
             // HDM 0.8.70 polls (~2 s) and does not yet subscribe this; exposing it now lets a later HDM drop the poll.
@@ -87,6 +95,7 @@ public sealed class HmsIpcProvider : IDisposable
     {
         try { apiVersion?.UnregisterFunc(); } catch { }
         try { getAccentColor?.UnregisterFunc(); } catch { }
+        try { isServerIsolated?.UnregisterFunc(); } catch { }
         // accentChanged is push-only — nothing was registered, nothing to unregister.
     }
 }

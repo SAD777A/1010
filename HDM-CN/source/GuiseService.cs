@@ -205,7 +205,7 @@ public sealed unsafe class GuiseService : IDisposable
         return $"obj#{objectIndex} '{go.Name.TextValue}' kind={native->GameObject.ObjectKind} " +
                $"nameId={native->NameId} homeWorld={native->HomeWorld} " +
                $"readyToDraw={native->GameObject.IsReadyToDraw()} drawObject={drawState} " +
-               $"modelChara={native->ModelContainer.ModelCharaId}";
+               $"modelChara={native->ModelContainer.ModelCharaId} modelChara2={native->ModelContainer.ModelCharaId_2}";
     }
 
     /// <summary>
@@ -1120,7 +1120,7 @@ public sealed unsafe class GuiseService : IDisposable
             {
                 // Draw-level shed, id still ours: force a genuine rebuild (Apply's same-id path reverts→re-applies)
                 // so the freshly-drawn body is our model again. Bounded — wins once the mob model is cached locally.
-                _log.Warning($"Guise: obj#{idx} DRAW-LEVEL shed — id intact ({liveId}='{applied.Row.DisplayName}') but the drawn body is model-type {drawType}, not McType {applied.Row.McType}. A peer redraw (Penumbra/Glamourer re-sync) rebuilt the real body over the disguise; re-asserting (attempt {streak}/{DrawShedReassertCap}).");
+                _log.Warning($"Guise: obj#{idx} DRAW-LEVEL shed — id intact ({liveId}='{applied.Row.DisplayName}') but the drawn body is model-type {drawType}, not McType {applied.Row.McType}. A peer redraw (Penumbra/Glamourer re-sync) rebuilt the real body over the disguise; re-asserting (attempt {streak}/{DrawShedReassertCap}). Actor: {DescribeActor(idx)}.");
                 Apply(c, applied.Row, applied.Scale);
             }
             else if (streak == DrawShedReassertCap + 1)

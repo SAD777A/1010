@@ -223,7 +223,7 @@ public sealed partial class MainWindow : Window, IDisposable
         // promoted: HDM_TESTING is Debug-only, so the prod build keeps "###HDMMain".
         : base($"HDMT v{Version} b{InternalBuild}###HDMMainTesting")
 #else
-        : base($"HDM v{Version}###HDMMain")
+        : base($"HDM-CN v{Version}###HDMMain")   // 国服移植：标题与插件名一致；###HDMMain 不变，窗口位置和大小沿用
 #endif
     {
         _index = index; _timeline = timeline; _poses = poses; _content = content; _territory = territory; _manual = manual; _stems = stems; _instanced = instanced; _lore = lore; _level = level; _webloc = webloc; _companion = companion; _enpcLoc = enpcLoc; _harvest = harvest;
@@ -3003,7 +3003,8 @@ public sealed partial class MainWindow : Window, IDisposable
         var holds = e.Play != PosePlay.Once || holdEnd;
         var hand = _config.PoseHand == "auto" && e.Prop != null ? e.Prop.Name.ToLowerInvariant() : "";
         var sub = showGroup ? (hand.Length > 0 ? $"{group} · {hand}" : group) : hand;
-        var tip = (holdEnd ? "播放一次，然后保持结尾姿势，直到你移动或按“恢复正常”。" : ModeText(e.Play))
+        var tip = (e.En.Length > 0 ? $"{e.En}\n" : "")
+                  + (holdEnd ? "播放一次，然后保持结尾姿势，直到你移动或按“恢复正常”。" : ModeText(e.Play))
                   + (e.Note.Length > 0 ? $"\n{e.Note}" : "")
                   + (e.Prop != null ? $"\n自动道具：{e.Prop.Name}" : "") + NativeBodiesLine(e) + $"\n{group} · {e.Key} · {e.Id}";
         return new RowView(e.Name, 0, GroupGlyph(group), holds ? "保持" : "单次", holds, tip, sub, $"pose:{e.Id}");
@@ -3041,7 +3042,7 @@ public sealed partial class MainWindow : Window, IDisposable
         var searching = _animFilter.Trim().Length > 0;
         var all = searching || group == null;
         var rows = (all
-                ? groups.SelectMany(g => g.Items.Select(e => (E: e, G: g.Name))).Where(x => Matches(x.E.Name))
+                ? groups.SelectMany(g => g.Items.Select(e => (E: e, G: g.Name))).Where(x => Matches(x.E.Name, alt: x.E.En))
                 : (groups.FirstOrDefault(g => g.Name == group)?.Items ?? []).Select(e => (E: e, G: group!))).ToList();
         DrawRows("##poserows", rows, x => PoseView(x.E, x.G, all),
             x => { if (target != null) PlayLibEntry(x.E, target, skill: false); });
@@ -3063,7 +3064,7 @@ public sealed partial class MainWindow : Window, IDisposable
             if (Matches(t.Name, t.Key, t.OriginalName)) { var et = t; items.Add(new FavItem(EmoteView(et) with { Sub = "情感动作" }, c => TriggerTimeline(et, c))); }
         foreach (var g in _poses.PosesFor(body))
             foreach (var e in g.Items)
-                if (Matches(e.Name)) { var pe = e; items.Add(new FavItem(PoseView(pe, GroupDisplay(g.Name), showGroup: true), c => PlayLibEntry(pe, c, skill: false))); }
+                if (Matches(e.Name, alt: e.En)) { var pe = e; items.Add(new FavItem(PoseView(pe, GroupDisplay(g.Name), showGroup: true), c => PlayLibEntry(pe, c, skill: false))); }
         foreach (var j in _poses.JobSkills)
             foreach (var e in j.Items)
                 if (Matches(e.Name)) { var se = e; items.Add(new FavItem(SkillView(se, j.Name, showJob: true), c => PlayLibEntry(se, c, skill: true))); }
@@ -3201,7 +3202,7 @@ public sealed partial class MainWindow : Window, IDisposable
         {
             if (_timeline.Emotes.FirstOrDefault(EqT) is { } em) return $"emote:{em.EmoteRowId}";
             foreach (var g in _poses.PosesFor(body))
-                if (g.Items.FirstOrDefault(e => Eq(e.Name)) is { } pe) return $"pose:{pe.Id}";
+                if (g.Items.FirstOrDefault(e => Eq(e.Name) || (e.En.Length > 0 && Eq(e.En))) is { } pe) return $"pose:{pe.Id}";   // 国服：旧宏里的英文姿势名仍可用
             foreach (var j in _poses.JobSkills)
                 if (j.Items.FirstOrDefault(e => Eq(e.Name)) is { } se) return $"skill:{se.Id}";
             if (HumanBasics().FirstOrDefault(t => Eq(t.Name)) is { } hb) return $"tl:{hb.Id}";
@@ -3302,15 +3303,17 @@ public sealed partial class MainWindow : Window, IDisposable
             if (ImGui.Selectable("我的武器", _config.PoseHand == "weapon")) SetHand("weapon", target);
             ImGui.Separator();
             ImGui.SetNextItemWidth(-1f);
-            ImGui.InputTextWithHint("##propsearch", "搜索道具（英文名，如 cup、pipe、book…）", ref _propSearch, 48);
+            ImGui.InputTextWithHint("##propsearch", "搜索道具（中英文均可，如 杯子、cup、书）", ref _propSearch, 48);
             var q = _propSearch.Trim();
             var shown = 0;
             foreach (var p in _poses.Props)
             {
-                if (q.Length > 0 && !p.Name.Contains(q, StringComparison.OrdinalIgnoreCase)) continue;
+                if (q.Length > 0 && !p.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
+                    && !p.En.Contains(q, StringComparison.OrdinalIgnoreCase)) continue;
                 if (++shown > 300) { ImGui.TextDisabled("…输入关键字缩小范围"); break; }
                 ImGui.PushID(shown);
                 if (ImGui.Selectable(p.Name, _config.PoseHand == PropKey(p))) SetHand(PropKey(p), target);
+                if (p.En.Length > 0 && p.En != p.Name && ImGui.IsItemHovered()) ImGui.SetTooltip(p.En);
                 ImGui.PopID();
             }
             ImGui.EndCombo();

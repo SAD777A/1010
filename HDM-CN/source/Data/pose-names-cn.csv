@@ -1,0 +1,1002 @@
+# 国服移植：未精选的事件姿势（event / event_base）按键名词干到简体中文显示名的人工译名。
+# 词干 = 键名叶子去掉 event_ / event_base_ 前缀和 _start / _loop 等后缀（同 PoseLibrary.Pretty 的输入）。
+# 缺译名的词干仍显示由键名生成的英文名；英文名保留为原名，旧宏和英文搜索照常可用。
+Stem,NameCn
+act_talk,边比划边说
+add_all,附加：全身
+add_look_lr,附加：左右张望
+add_no,附加：摇头
+add_question,附加：疑问
+add_talk,附加：说话
+add_yes,附加：点头
+adjust_cap,整理帽子
+adjust_tie,整理领带
+aesthetic1,美容师 1
+aesthetic2,美容师 2
+agura_arms,盘腿抱臂
+agura_stop,盘腿静坐
+agura_talk,盘腿交谈
+alchemist,炼金术士
+alchemist2,炼金术士 2
+alcohol_drunk,醉酒
+all_direction,四处指挥
+alpaca_brush,给羊驼刷毛
+alright,没问题
+angler,钓鱼人
+annoyed,不耐烦
+aoz_pose,青魔法师姿势
+appeal,展示魅力
+appeal_bust,展示胸部
+appeal_head,展示头部
+appearance,登场
+appreciation,致谢
+arcanist_action1,秘术师动作 1
+arcanist_action2,秘术师动作 2
+arcanist_master,秘术师行会会长
+arcanist_reading,秘术师读书
+archer_stop,弓箭手待机
+aristocrat,贵族
+aristocrat_greeting,贵族问候
+aristocrat_stand_talk,贵族站立交谈
+arms,抱臂
+astrologian,占星术士
+attack,攻击
+attack_cactus,攻击仙人掌
+attention,立正
+attention_chief,长官立正
+attention_stand,立正站好
+axe_attack,挥斧攻击
+axe_stretch,扛斧伸展
+baby_hold,抱婴儿
+back_wash,洗背
+bad_chair,坐姿不雅
+bad_chair2,坐姿不雅 2
+bad_chair_drink,坐姿不雅地喝酒
+bad_chair_harp,坐姿不雅地弹竖琴
+bad_drink,粗鲁地喝酒
+bad_ground_drink,粗鲁地坐地喝酒
+bad_ground_eat,粗鲁地坐地吃东西
+bad_ground_stir_up,粗鲁地坐地起哄
+bad_stand,站姿不雅
+bad_stir_up,粗鲁地起哄
+bad_stir_up2,粗鲁地起哄 2
+bad_talk,粗鲁地说话
+bake_taco,烤塔可
+ball_dance,舞会舞
+bandit,山贼
+banu_dance_single,鸟人族独舞
+bard_bowharp1,吟游诗人弹弓琴 1
+bard_bowharp2,吟游诗人弹弓琴 2
+be_careful_fire_call,呼喊小心火烛
+beaker,摇烧杯
+beggar_please,乞讨
+beggar_please2,乞讨 2
+bend_ears,耷拉耳朵
+bike_maintenance,维修机车
+bike_riding_check,检查骑乘
+bind_captured,被绑住
+bind_captured2,被绑住 2
+bind_ground_sit,被绑坐在地上
+bind_stand,被绑站立
+bite,咬
+blushing,脸红
+body_check_myself,检查自己身体
+bodyguard,保镖
+bonfire_guard,守篝火
+both_knees,双膝跪地
+bothhand_chest,双手按胸
+bound,跳跃
+bow,鞠躬
+bow_action1,弓箭动作 1
+bow_action2,弓箭动作 2
+bow_repair,修弓
+box_count,清点箱子
+box_count2,清点箱子 2
+box_sit,坐在箱子上
+box_sit_girl,女式坐箱子
+brawl_come_on,斗殴：来啊
+brawl_provoke,斗殴：挑衅
+brawl_ready,斗殴：准备
+brick_check,检查砖块
+broom,扫地
+bt_active,亮出武器
+bt_amnesia,失忆
+bt_book_drop,书掉落
+bt_book_drop_stand,书掉落（站立）
+bt_book_stand,捧书站立
+bt_cookie_gaia,吃饼干（盖娅）
+bt_cookie_ryne,吃饼干（琳）
+bt_deactive,收回武器
+bt_idle,战斗待机
+bt_lipstick_gaia,涂口红（盖娅）
+bt_lipstick_ryne,涂口红（琳）
+bt_necklace_gaia,戴项链（盖娅）
+bt_necklace_ryne,戴项链（琳）
+butler,管家
+byebye,挥手告别
+cannon_clerning,清理大炮
+captured,被捕
+cardgame,打牌
+care_field,照料田地
+carpenter,木工
+carpenter2,木工 2
+carry_butler,管家端盘
+carry_up,搬运
+carry_up_cloth,搬运布料
+carry_up_material,搬运材料
+carry_up_one_hand,单手搬运
+carry_up_paint,搬运油漆
+carry_up_pot,搬运锅
+carry_up_ready,准备搬运
+carry_up_rice_bag,搬运米袋
+carry_up_vegetable,搬运蔬菜
+casket_pose,棺材姿势
+catfight,女人打架
+caution,警惕
+chair,坐椅子
+chair_anxiety,坐着不安
+chair_aristocrat,贵族坐姿
+chair_arms,坐着抱臂
+chair_cardgame,坐着打牌
+chair_cross_finger,坐着十指交叉
+chair_cutlery,坐着用餐具
+chair_drink_hotcoffee,坐着喝热咖啡
+chair_drink_mug,坐着用马克杯喝
+chair_drink_tea,坐着喝茶
+chair_drink_tumbler,坐着用玻璃杯喝
+chair_drunker1,坐着醉酒 1
+chair_drunker2,坐着醉酒 2
+chair_drunker3,坐着醉酒 3
+chair_eat,坐着吃东西
+chair_eat_bothhand,坐着双手吃
+chair_eat_bread_yucky,坐着吃难吃的面包
+chair_eat_delicious,坐着吃得香
+chair_eat_neo_tacos,坐着吃新式塔可
+chair_eat_tacos,坐着吃塔可
+chair_hand_chest,坐着手按胸口
+chair_item,坐着拿东西
+chair_joy_listen,坐着开心地听
+chair_joy_talk,坐着开心地说
+chair_listen,坐着倾听
+chair_read,坐着读书
+chair_read_eat,坐着边读边吃
+chair_read_letter,坐着读信
+chair_reclining,靠坐椅背
+chair_reclining2,靠坐椅背 2
+chair_rest,坐着休息
+chair_sake_drunk,坐着喝清酒醉了
+chair_sauna,坐着蒸桑拿
+chair_sit_dowa,坐着（多玛风）
+chair_sit_girl,女式坐椅子
+chair_sit_memo,坐着记笔记
+chair_sit_observation,坐着观察
+chair_sit_pc,坐着（冒险者）
+chair_sit_relax,放松地坐着
+chair_sit_table,靠桌而坐
+chair_sit_table_foot,脚搭桌子坐
+chair_sit_tired,疲惫地坐着
+chair_snooze,坐着打盹
+chair_speech,坐着演讲
+chair_spread_legs,叉腿坐
+chair_stretch,坐着伸懒腰
+chair_surprised,坐着吃惊
+chair_table_think,靠桌思考
+chair_talk,坐着交谈
+chair_talk2,坐着交谈 2
+chair_talk_big,坐着大幅比划交谈
+chair_talk_forefinger,坐着竖食指说话
+chair_talk_mug,坐着拿杯子说话
+chair_talk_neo_tacos,坐着拿新式塔可说话
+chair_talk_onehand,坐着单手比划说话
+chair_think,坐着思考
+chair_think1,坐着思考 1
+chair_think2,坐着思考 2
+chair_tomestone,坐着看神典石
+chair_tropical_juice,坐着喝热带果汁
+chair_yes,坐着点头
+chakram_dance,战舞
+chaser,追击者
+check_item_bothhand,双手检查物品
+chef,厨师
+chest_pain,胸口疼痛
+chocobo_brush,给陆行鸟刷毛
+chocobo_coupling_l,陆行鸟配对（左）
+chocobo_coupling_r,陆行鸟配对（右）
+chocobo_foal,照顾陆行鸟雏鸟
+chocobo_goodbye,告别陆行鸟
+chocobo_retire,陆行鸟退役
+chocobo_shine,擦拭陆行鸟
+chocobo_side,站在陆行鸟旁
+chocobo_sleep,陆行鸟旁睡觉
+chocobo_whistle,吹陆行鸟口哨
+cling,紧抓不放
+coach,教练指导
+coffee_check,检查咖啡
+cold,发冷
+colosseum_call,竞技场呐喊
+colosseum_come_on,竞技场：来啊
+colosseum_laught,竞技场大笑
+colosseum_provoke,竞技场挑衅
+come,过来
+comfort,安慰
+comfort2,安慰 2
+comfortable,舒服
+confetti,撒彩纸
+cooking_spoon,用勺子烹饪
+cooling_machine,冷却机器
+cooling_machine1,冷却机器 1
+counter_listen_l,柜台倾听（左）
+counter_talk_r,柜台交谈（右）
+cross_counter,交叉反击
+cry,哭泣
+cute_stand,可爱站姿
+cute_stand2,可爱站姿 2
+d1001_dance,副本舞蹈
+dagger_touch,摸短剑
+dance,跳舞
+dancer,舞者
+dancer2,舞者 2
+dancer_group,群舞
+dark_greeting,暗黑问候
+ded,倒地不起
+deep_breath,深呼吸
+depressed,沮丧
+desk_memo,伏案写字
+diggy,挖掘
+diggy2,挖掘 2
+diggy_pc,挖掘（冒险者）
+direction,指引方向
+disappear,消失
+disappoint,失望
+divination,占卜
+diving_pool,跳水
+draw_picture,画画
+draw_picture2,画画 2
+drill_double,双人钻孔
+drill_low_double,双人低位钻孔
+drill_machine1,钻孔机 1
+drill_machine2,钻孔机 2
+drill_machine_check,检查钻孔机
+drink,喝东西
+drink_noitem,喝东西（空手）
+drink_tea,喝茶
+driving_rover,驾驶漫游车
+drum,敲鼓
+dust_off,掸灰
+eat,吃东西
+eat2,吃东西 2
+eat_banana,吃香蕉
+eat_big,大口吃
+eat_cake,吃蛋糕
+eat_candy,吃糖
+eat_chivito,吃奇维托三明治
+eat_cookie,吃饼干
+eat_dumpling,吃饺子
+eat_grasp,抓着吃
+eat_greedily,狼吞虎咽
+eat_ice_cream,吃冰淇淋
+eat_kusamochi,吃草饼
+eat_neo_tacos,吃新式塔可
+eat_rice,吃米饭
+eat_riceball,吃饭团
+eat_scoop,用勺吃
+eat_show_off,炫耀着吃
+eat_sushi,吃寿司
+eat_tacos,吃塔可
+escape,逃跑
+ether_vacuum1,以太吸尘器 1
+ether_vacuum2,以太吸尘器 2
+ether_vacuum_check,检查以太吸尘器
+ether_vacuum_double,双人以太吸尘器
+even_base_park_play5,公园玩耍 5
+even_base_shuddering,发抖
+even_base_vomiting,呕吐
+excited,兴奋
+exhale,呼气
+explosion,被爆炸冲击
+face_cover,捂脸
+face_wash,洗脸
+faith_balancewalk,走平衡木
+faith_battle_in_2bk_emp,入场：双刀格斗
+faith_battle_in_2gb_emp,入场：双枪刃
+faith_battle_in_2gl_emp,入场：双剑
+faith_battle_in_2rp_emp,入场：双刺剑
+faith_battle_in_dgr_dgr,入场：双短剑
+faith_battle_in_jst_sld,入场：剑盾
+faith_blowaway_falling,被吹飞坠落
+faith_blowaway_landing,被吹飞落地
+faith_lbk_party_act,小队动作
+faith_nin_warp,忍者瞬移
+faith_quake,地震摇晃
+faith_warp,瞬移
+fall_down,摔倒
+farmer_check,农夫检查
+fast_squat,快速蹲下
+fast_squat_carry_big,快速蹲下搬大物
+fast_squat_carry_big2,快速蹲下搬大物 2
+feeding,喂食
+feeding_punuty,喂食布努提
+fidget,坐立不安
+fidget_guraha,坐立不安（古拉哈）
+fighter,格斗家
+fighter2,格斗家 2
+fighter_shadow,空拳练习
+fighter_spot,格斗家定点
+finger_snap,打响指
+fish_call,叫卖鱼
+fishing,钓鱼
+fishing_stand,站着钓鱼
+fishing_stand_dy_no,站着钓鱼（无动态）
+fishing_stand_dynamic,站着钓鱼（动态）
+fishing_stand_nomal,站着钓鱼（普通）
+fishing_stand_start_measures,站着钓鱼（准备）
+fitting_check,检查试穿
+flamethrower,喷火器
+flap_sing,振翅唱歌
+float_water,漂在水上
+flower_basket,提花篮
+fly_away,飞走
+fly_idle,飞行待机
+frightened,害怕
+frightened2,害怕 2
+frightened2_high,害怕 2（高个）
+frightened3,害怕 3
+front_hand_r,右手前伸
+front_point,指向前方
+funny_greeting,滑稽问候
+funny_greeting2,滑稽问候 2
+gal_peace,辣妹剪刀手
+gather_salt,收集盐
+gentleman_bow,绅士鞠躬
+get_on_handrail,爬上扶手
+gird_up,系紧腰带
+give,递出
+give_out,分发
+give_pc2,递给冒险者 2
+gladiator_attack,剑术士攻击
+glass_set,摆放玻璃杯
+glass_set_up,摆好玻璃杯
+grapple1,扭打 1
+grapple2,扭打 2
+grass_pick,拔草
+grass_plow,耕草地
+gravity_beam,重力光束
+greeting,问候
+greeting_respect,恭敬问候
+groggy_drunker,醉得晕乎乎
+grooming,梳理毛发
+ground,坐在地上
+ground_body_up,在地上撑起身体
+ground_call,坐地呼喊
+ground_cry,坐地哭泣
+ground_damage,倒地受伤
+ground_depress,坐地沮丧
+ground_farming,蹲地耕作
+ground_freeze,坐地僵住
+ground_greeting,坐地问候
+ground_item,坐地拿东西
+ground_regret,坐地懊悔
+ground_rest,坐地休息
+ground_rest2,坐地休息 2
+ground_rest3,坐地休息 3
+ground_shocked,坐地震惊
+ground_sit_bar,坐在地上（酒吧）
+ground_sit_girl,女式坐地
+ground_snooze,坐地打盹
+ground_talk,坐地交谈
+ground_talk1,坐地交谈 1
+ground_talk2,坐地交谈 2
+ground_talk_angry,坐地生气地说
+ground_think,坐地思考
+ground_tired,坐地疲惫
+ground_tired_sleep,累得坐地睡着
+ground_tired_stop,坐地疲惫静止
+ground_working,在地上干活
+group_photo1,合影 1
+group_photo2,合影 2
+growth_promoter,撒生长剂
+growth_promoter_dbl,双手撒生长剂
+growth_promoter_front,向前撒生长剂
+guard_bow,弓兵守卫
+guard_look_away,守卫看向别处
+guard_sasumata,刺股守卫
+guard_shield,持盾守卫
+guard_spear,持枪守卫
+guard_stand,守卫站岗
+guide_light,提灯引路
+guide_light_r,提灯引路（右）
+guildmaster_action1,行会会长动作 1
+guildmaster_action2,行会会长动作 2
+gun_shoot,开枪
+gymnastic_formation,体操队形
+hair_shop,理发店
+hairdresser_pose,理发师姿势
+haldi_think_come_up,灵光一闪（希尔迪）
+hammer_delicate,精细锤打
+hammer_hit_floor,锤打地面
+hammer_hit_wall,锤打墙壁
+hand_chest,手按胸口
+hand_cold,手冷搓手
+hand_fan,扇扇子
+handbills_call,发传单吆喝
+handbills_look,看传单
+handrail_sit,坐在扶手上
+hang_body,悬挂身体
+hang_down,垂头
+hangdman,吊着的人
+harp,弹竖琴
+harpoon_stand,持鱼叉站立
+harvest_coffee,采摘咖啡
+have_flower,拿着花
+have_flower_jmn,拿着花（东方）
+head_equip,戴上头部装备
+headdown,低头
+healing,治疗
+hermes_hang_down,垂头（赫尔墨斯）
+hide_branch,躲在树枝后
+hide_branch_knee,跪着躲在树枝后
+hide_branch_little,稍稍躲在树枝后
+hildi_come_up_with,想到了（希尔迪）
+hildi_complete,完成（希尔迪）
+hildi_downpose,低姿（希尔迪）
+hildi_pose,姿势（希尔迪）
+hildi_think,思考（希尔迪）
+hildi_think_come_up,思考后想到（希尔迪）
+hit_hand,击掌
+hold_gun,握枪
+hold_head,抱头
+hold_out,伸手递出
+hotdrink,喝热饮
+hug_pose1,拥抱 1
+hug_pose2,拥抱 2
+hurt_knee,膝盖受伤
+idle1,待机 1
+idle2,待机 2
+idle3,待机 3
+idle4,待机 4
+idle4_stop,待机 4 静止
+idle_celeb,庆祝待机
+idle_stop,待机静止
+inhale,吸气
+inspiration,灵感
+item,拿东西
+jail,入狱
+joy,高兴
+joy_big,非常高兴
+joy_girl,女式高兴
+joy_play,开心地玩
+joy_st_girl,女式站着高兴
+jp_bow,日式鞠躬
+jp_bow2,日式鞠躬 2
+jump,跳
+katana_chair_sit,持刀坐椅
+katana_stand,持刀站立
+ken_ken_pa,跳房子
+kettleget,获得水壶
+kick_vending_machine,踢自动售货机
+kitchen_range,灶台做饭
+knead_dough,揉面团
+knee,单膝跪地
+knee_dying,跪地濒死
+knee_healing,跪地治疗
+knee_listen,跪着倾听
+knee_pc,单膝跪地（冒险者）
+knee_seach,跪地搜寻
+knee_suffering,跪地痛苦
+knee_suffering_active,跪地痛苦挣扎
+knee_talk,跪着交谈
+knee_working,跪着干活
+kneel_hand_pc,跪地伸手（冒险者）
+kneel_up,起跪
+kneel_up_pc,起跪（冒险者）
+knock_wall,敲墙
+landing,落地
+lantern_drawing,画灯笼
+laugh,笑
+laugh_big,大笑
+lcut_harp,弹竖琴（过场）
+leaf_fan,扇叶子
+leather,制革
+leather2,制革 2
+lie1,躺下 1
+lie2,躺下 2
+lie3,躺下 3
+lie3_to_knee_suffering,躺下转跪地痛苦
+lie4,躺下 4
+lie_bar,躺在吧台上
+lie_dying,躺地濒死
+lie_dying_down,躺地濒死倒下
+lie_dying_lean,濒死倚靠
+lie_painful,躺地痛苦
+lie_suffering,躺地挣扎
+lie_to_idle,躺下后起身
+link,连线
+link_lesson,连线课程
+link_nolip,连线（不动嘴）
+look_around,环顾四周
+look_around_little,稍微环顾
+look_back_l_pc,向左回头（冒险者）
+look_back_r_pc,向右回头（冒险者）
+look_down,往下看
+look_down_crawling,趴着往下看
+look_down_scope,用望远镜往下看
+look_flowers,赏花
+look_for_basket,在篮子里找东西
+look_front,往前看
+look_front_glasses,用观剧镜往前看
+look_front_scope,用望远镜往前看
+look_up,抬头看
+look_up_glasses,用观剧镜往上看
+look_up_scope,用望远镜往上看
+looks_greedy,贪婪地看
+lute_tuning,调鲁特琴
+machinist,机工士
+magic,施法
+magic_ast,占星施法
+magic_ast_in,占星施法（开始）
+magic_ast_out,占星施法（结束）
+magic_bothhand,双手施法
+magic_cnj,幻术施法
+magic_cnj_in,幻术施法（开始）
+magic_cnj_out,幻术施法（结束）
+magic_gff,魔法施法
+magic_gff_out,魔法施法（结束）
+magic_onehand,单手施法
+magic_operation,魔法操作
+magic_sit_read,坐着读魔法书
+magic_stand_read,站着读魔法书
+magic_stand_read2,站着读魔法书 2
+magic_swl,咒术施法
+magic_swl_in,咒术施法（开始）
+magic_swl_out,咒术施法（结束）
+magic_take_book,拿出魔法书
+maining,采矿
+maining2,采矿 2
+maining3,采矿 3
+maining_over,采矿结束
+make_paper,造纸
+make_sushi,做寿司
+mannequin,假人
+manure_sprinkle,撒肥料
+manure_sprinkle_bar,撒肥料（推车）
+mask_set,戴面具
+mat_remove,收起垫子
+medicinal_tea,熬药茶
+menace,威胁
+milking,挤奶
+mineral_select,挑选矿石
+minstrel_bow,吟游诗人鞠躬
+mock_battle1,模拟战 1
+mock_battle2,模拟战 2
+mongolian_sumo1,摔跤 1
+mongolian_sumo2,摔跤 2
+mongolian_sumo3,摔跤 3
+mongolian_sumo4,摔跤 4
+mongorian_dance1,草原舞 1
+moogle_dance_man,莫古力舞（男）
+moogle_dance_woman,莫古力舞（女）
+moogle_song,莫古力之歌
+morin_khuur,拉马头琴
+motion_sickness,晕船
+mount_hiroshi,骑乘
+mount_talk0_hiroshi,骑乘交谈
+mount_talk_hiroshi,骑乘交谈 2
+move_dance,边走边跳舞
+mowing,割草
+muse,沉思
+muse2,沉思 2
+mysterious,神秘
+mysterious_talk,神秘地说话
+nap,打盹
+nap2,打盹 2
+nausea,恶心
+ninja_pose1,忍者姿势 1
+ninja_pose2,忍者姿势 2
+ninja_pose3,忍者姿势 3
+observe_object,观察物体
+observe_object2,观察物体 2
+observe_object3,观察物体 3
+old_person,老人
+old_person_stick,拄拐老人
+old_person_talk1,老人说话 1
+old_person_talk2,老人说话 2
+omikuji,抽签
+onlooker,围观
+orz,失意体前屈
+orz_pc,失意体前屈（冒险者）
+panel_operation,操作面板
+panel_operation2,操作面板 2
+paper_bag_listen,抱纸袋倾听
+park_play1,公园玩耍 1
+park_play2,公园玩耍 2
+park_play3,公园玩耍 3
+park_play4,公园玩耍 4
+pc_touchaction,触摸（冒险者）
+pc_touchaction_mid,触摸（冒险者，中）
+peep_sit,坐着偷看
+peep_sit_l,坐着偷看（左）
+peep_stand,站着偷看
+peep_stand_r,站着偷看（右）
+peep_window,从窗户偷看
+perceive,察觉
+performer,表演者
+piano_performance,弹钢琴
+pick_rest,拄镐休息
+pick_up,捡起
+pinwheel,玩风车
+pirouette,单脚旋转
+pixy_flower_shower,妖精花雨
+plane,刨木
+plane_play,玩纸飞机
+plane_play2,玩纸飞机 2
+play_drum,打鼓
+play_flute,吹长笛
+play_light,玩光
+play_vertical_flute,吹竖笛
+please_l,请（左）
+please_r,请（右）
+pointing_confirmation,指差确认
+pole_dance,钢管舞
+practice_swing,练习挥剑
+pray_stand,站着祈祷
+precocious_pose1,早熟姿势 1
+precocious_pose2,早熟姿势 2
+protect,保护
+psyllium1,挥荧光棒 1
+psyllium2,挥荧光棒 2
+psyllium3,挥荧光棒 3
+pull_up,引体向上
+punuty_brush,给布努提刷毛
+push_up,俯卧撑
+push_up_sit_stop,俯卧撑后坐下
+question,疑问
+rack_check,检查货架
+raise_weapon,举起武器
+raising_hand,举手
+rammer_machine,打夯机
+reaction_ele_m,反应（精灵族男）
+reaction_ele_w,反应（精灵族女）
+reaction_high_m,反应（人族高地男）
+reaction_high_w,反应（人族高地女）
+reaction_hroth_w,反应（硌狮族女）
+reaction_lala_m,反应（拉拉菲尔族男）
+reaction_lala_w,反应（拉拉菲尔族女）
+reaction_mid_m,反应（人族中原男）
+reaction_mid_w,反应（人族中原女）
+reaction_miqo_m,反应（猫魅族男）
+reaction_miqo_w,反应（猫魅族女）
+reaction_roega_m,反应（鲁加族男）
+reaction_roega_w,反应（鲁加族女）
+read_letter,读信
+relicget,获得古武
+repo_dance,报道舞
+repo_dance2,报道舞 2
+rescue1,救助 1
+rescue2,救助 2
+rice_reaping,割稻
+right_eye,捂右眼
+rock_sit,坐在石头上
+rogue,双剑师
+rookie,新手
+rti_panel_operation,操作面板（远程）
+rub_brush,刷洗
+rubbing_hands,搓手
+sabotender_pose,仙人刺姿势
+sad,悲伤
+sad_laugh,苦笑
+sad_over,悲伤过后
+salt_farm_rest,盐田休息
+salute_clm,敬礼（幻术）
+salute_cry,含泪敬礼
+salute_higher_gca,敬礼（黑涡团）
+salute_higher_gcb,敬礼（双蛇党）
+salute_higher_gcc,敬礼（恒辉队）
+samurai_stand1,武士站姿 1
+samurai_stand2,武士站姿 2
+sasumata_action,刺股动作
+sauna_bathing,蒸桑拿
+saw_wood,锯木头
+scar_touch,摸伤疤
+scavenge,翻找
+school_lesson,上课
+scoop_bothhand,双手舀
+scoop_dig,用铲挖
+scoop_rest,拄铲休息
+scratch_card,刮卡
+scratch_cheek,挠脸颊
+scratch_head,挠头
+scrub_deck,擦甲板
+sculptor,雕刻家
+season_child_joy,孩子欢呼
+seiza_bothhand,正坐双手
+seiza_drink_tea,正坐喝茶
+seiza_eat_riceball,正坐吃饭团
+seiza_memo_brush,正坐用毛笔写字
+seiza_snooze,正坐打盹
+seiza_stop,正坐
+sell_fruit,卖水果
+sell_ice_cream,卖冰淇淋
+sericulture,养蚕
+set_up_spear,架起长枪
+sexy_bath,性感入浴
+shaker,摇调酒壶
+sharpen,磨刀
+ship_stand,站在船上
+ship_stand_mini,站在船上（小个）
+shipbuilder_work,造船工干活
+shocked,震惊
+shocked_mid,震惊（中）
+shocked_spit,震惊喷出
+shop_call,店铺吆喝
+shop_call2,店铺吆喝 2
+shop_review,店铺评测
+show_off_l,炫耀（左）
+show_off_r,炫耀（右）
+sigh,叹气
+sigh2,叹气 2
+simulation,模拟
+sing,唱歌
+sit_bath_stretch,坐着泡澡伸展
+sit_couple1,情侣并坐 1
+sit_couple2,情侣并坐 2
+sit_drink_soup,坐着喝汤
+sit_drink_tequila,坐着喝龙舌兰
+sit_eat_sequence,坐着连续吃
+sit_excited_drink,坐着兴奋地喝
+sit_ground_ladies,女士坐地
+sit_ground_ladies2,女士坐地 2
+sit_swim_ring,坐在泳圈上
+sit_tobacco,坐着抽烟
+sit_up,仰卧起坐
+sit_yankee,蹲踞（不良少年）
+skillget,习得技能
+skillget2,习得技能 2
+skillget3,习得技能 3
+skipping_rope1,跳绳 1
+skipping_rope2,跳绳 2
+skipping_rope3,跳绳 3
+skirmish1,小规模战斗 1
+skirmish2,小规模战斗 2
+skirmish3,小规模战斗 3
+skirmish4,小规模战斗 4
+skirmish5,小规模战斗 5
+skirmish6,小规模战斗 6
+skirmish7,小规模战斗 7
+skirmish8,小规模战斗 8
+sledgehammer_break,挥大锤破坏
+sledgehammer_rest,拄大锤休息
+sledgehammer_stand,持大锤站立
+sleep,睡觉
+sleep_bed,睡在床上
+sleep_bench,睡在长椅上
+sleep_drunker,醉倒睡着
+sleep_dustbox,睡在垃圾箱里
+sleep_pillow_alpaca,枕着羊驼睡
+sleep_sneeze,睡梦中打喷嚏
+smile,微笑
+smile_little,浅笑
+smith,锻造
+smith2,锻造 2
+smith_kugane,锻造（黄金港）
+sniff,嗅
+snipe_damage1,中狙击 1
+snipe_damage2,中狙击 2
+snipe_damage3,中狙击 3
+snipe_damage4,中狙击 4
+snow_removal1,铲雪 1
+snow_removal2,铲雪 2
+soldier_pose1,士兵姿势 1
+soldier_pose2,士兵姿势 2
+soldier_pose3,士兵姿势 3
+song,唱歌 2
+sorry,道歉
+soulget,获得灵魂水晶
+soulget2,获得灵魂水晶 2
+soulget3,获得灵魂水晶 3
+spear_action1,长枪动作 1
+spear_action2,长枪动作 2
+special_joy,特别高兴
+speech,演讲
+speech_walk,边走边演讲
+spirit,振奋
+spirit2,振奋 2
+spirit3,振奋 3
+spirit_big,大声振奋
+spirit_listen,振奋地听
+spit,吐口水
+spray_paint,喷漆
+sprinkle_ladle,用勺洒水
+squat,蹲下
+stab_harpoon,刺鱼叉
+stage_dance,舞台舞
+stand_basket,提篮站立
+stand_chief,长官站姿
+stand_damage,站立受伤
+stand_damage_r,站立受伤（右）
+stand_dj,DJ 站姿
+stand_drink_mug,站着用马克杯喝
+stand_drink_tumbler,站着用玻璃杯喝
+stand_eat_bread_yucky,站着吃难吃的面包
+stand_eat_bread_yum,站着吃好吃的面包
+stand_freeze,站着僵住
+stand_harp,站着弹竖琴
+stand_lantern,提灯站立
+stand_listen,站着倾听
+stand_listen2,站着倾听 2
+stand_listen_anxiety,不安地站着听
+stand_listen_anxiety2,不安地站着听 2
+stand_listen_book,拿书站着听
+stand_mecha_tumbler,站着摇机械杯
+stand_memo,站着记笔记
+stand_memo_brush,站着用毛笔写字
+stand_memo_lookup,站着记笔记抬头
+stand_memo_up_brush,举着毛笔写字
+stand_mid,站立（中）
+stand_read,站着读书
+stand_read2,站着读书 2
+stand_read_scroll,站着读卷轴
+stand_read_scroll2,站着读卷轴 2
+stand_rucksack,背包站立
+stand_sake_drunk,站着喝清酒醉了
+stand_shy,害羞地站着
+stand_snooze,站着打盹
+stand_stretch,站着伸懒腰
+stand_suffering,站着痛苦
+stand_table_bothhand,双手撑桌站立
+stand_talk,站着交谈
+stand_talk2,站着交谈 2
+stand_talk3,站着交谈 3
+stand_talk_anxiety,不安地站着说
+stand_talk_anxiety2,不安地站着说 2
+stand_talk_book,拿书站着说
+stand_talk_bread_yum,拿面包站着说
+stand_talk_little,站着小声说
+stand_talk_mug,拿杯子站着说
+stand_talk_tequila,拿龙舌兰站着说
+stand_talk_think,边想边站着说
+stand_talk_tumbler,拿玻璃杯站着说
+stand_tractor,站着开拖拉机
+stand_tropical_juice,站着喝热带果汁
+stand_with_book,拿书站立
+stand_with_gunblade,持枪刃站立
+stick_idle,拄拐待机
+strategy_meeting,作战会议
+strategy_meeting2,作战会议 2
+strategy_meeting3,作战会议 3
+stretch1,伸展 1
+stretch2,伸展 2
+stroke_sit,坐着抚摸
+suffering,痛苦
+sulk,闹别扭
+sum_human_depop,召唤人消失
+sundance2,太阳舞 2
+surprised,吃惊
+swim_rise,游泳浮起
+sword,剑
+sword2,剑 2
+sword_play1,剑术表演 1
+sword_play2,剑术表演 2
+swu_box_count,清点箱子（码头）
+swu_guard,守卫（码头）
+swu_rack_check,检查货架（码头）
+swu_stab_harpoon,刺鱼叉（码头）
+swu_talk,交谈（码头）
+table_elbow,手肘撑桌
+tailor,裁缝
+take_look,看一眼
+take_pc,拉住冒险者
+take_shower,淋浴
+talk01_mid,说话（中）
+talk1,说话 1
+talk2,说话 2
+talk3,说话 3
+talk4,说话 4
+talk5,说话 5
+talk6,说话 6
+talk_angry,生气地说
+talk_big,大幅比划说话
+talk_big2,大幅比划说话 2
+talk_bothhand,双手比划说话
+talk_celeb,庆祝地说
+talk_demihuman,亚人说话
+talk_drunker,醉醺醺地说
+talk_entreat,恳求
+talk_finger,竖手指说话
+talk_forefinger,竖食指说话
+talk_forefinger2,竖食指说话 2
+talk_joke,开玩笑
+talk_memo,边记边说
+talk_memo_brush,拿毛笔边记边说
+talk_no,说不
+talk_onehand,单手比划说话
+talk_secret,说悄悄话
+talk_yes,说是
+teach,教导
+telepo_depop,传送消失
+test_tube,摇试管
+test_tube2,摇试管 2
+therapy1,治疗 1
+therapy2,治疗 2
+think,思考
+think_pc,思考（冒险者）
+think_r_pc,思考（冒险者，右）
+to_brush,刷
+to_pray,祈祷
+to_pray_book,捧书祈祷
+tobacco,抽烟
+tomestone,看神典石
+tomestone_direction,用神典石指路
+tomestone_movie,用神典石看视频
+tomestone_photo,用神典石拍照
+tomestone_talk,用神典石通话
+tomestone_wave_search,用神典石搜索信号
+touch_cheeks,摸脸颊
+touch_ele_shock,触电
+tractor_beam1,牵引光束 1
+trouble,为难
+trouble_big,非常为难
+try_to_katana,试刀
+u_greeting,问候（矮个）
+u_item,拿东西（矮个）
+u_shocked,震惊（矮个）
+u_sigh,叹气（矮个）
+u_spirit,振奋（矮个）
+u_take_look,看一眼（矮个）
+u_talk1,说话 1（矮个）
+u_talk2,说话 2（矮个）
+u_talk_angry,生气地说（矮个）
+u_talk_bothhand,双手比划说话（矮个）
+u_talk_finger,竖手指说话（矮个）
+u_talk_forefinger,竖食指说话（矮个）
+u_talk_onehand,单手比划说话（矮个）
+u_think,思考（矮个）
+ufo_catcher,抓娃娃机
+uneasy_stand,不安地站着
+uneasy_stand_worry,担忧地站着
+up_direction,指向上方
+up_high,举高
+vender_call,商贩吆喝
+vender_talk,商贩交谈
+verminion,指挥宠物
+verthunder,赤闪雷
+wa_syoi,嘿咻
+waist_bothhand,双手叉腰
+waist_onehand,单手叉腰
+waiter,服务员
+waiter_listen,服务员倾听
+waiter_wait,服务员等候
+wall,靠墙
+wall_talk,靠墙交谈
+wandering_action,四处游荡
+wandering_caution,警惕地游荡
+warm_oneself,取暖
+warming_up,热身
+wash_with_basket,用篮子洗东西
+washing_m_double,双人洗衣机
+washing_machine,洗衣机
+washing_machine1,洗衣机 1
+watch,注视
+watch_oneself,看看自己
+water_sprinkle,洒水
+weak_idle,虚弱待机
+weapon_check_axe,检查斧头
+weapon_check_bow,检查弓
+weapon_check_spear,检查长枪
+weapon_check_sword,检查剑
+weaving1,织布 1
+weaving2,织布 2
+welcome_l,欢迎（左）
+welcome_r,欢迎（右）
+welding,焊接
+welding_low,低位焊接
+wield_hand_axe,挥手斧
+wipe_desk,擦桌子
+wipe_glass,擦玻璃杯
+wipe_wall,擦墙
+woodchop,劈柴
+woodsvoice_listen,聆听森林之声
+working,干活
+working2,干活 2
+yawn,打哈欠
+yumi_touch,摸和弓
+zodiacget,获得黄道武器

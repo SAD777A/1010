@@ -36,12 +36,24 @@ public sealed class HmsIpc
     private readonly IDalamudPluginInterface _pi;
     private readonly ICallGateSubscriber<(uint, uint)> _apiVersion;
     private readonly ICallGateSubscriber<float[]> _getAccentColor;
+    private readonly ICallGateSubscriber<bool> _serverIsolated;
 
     public HmsIpc(IDalamudPluginInterface pi)
     {
         _pi = pi;
         _apiVersion     = pi.GetIpcSubscriber<(uint, uint)>("HMSync.ApiVersion");
         _getAccentColor = pi.GetIpcSubscriber<float[]>("HMSync.GetAccentColor");
+        _serverIsolated = pi.GetIpcSubscriber<bool>("HMSync.IsServerIsolated");
+    }
+
+    /// <summary>（国服移植）HMapSync 的封包过滤是否正在拦截上行封包。没装 HMapSync、版本太旧或读取失败都返回 false。</summary>
+    public bool ServerIsolated
+    {
+        get
+        {
+            try { return _serverIsolated.HasFunction && _serverIsolated.InvokeFunc(); }
+            catch { return false; }
+        }
     }
 
     /// <summary>

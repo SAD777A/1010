@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using Dalamud.Game.Command;
 using Dalamud.Game.ClientState.Objects;
+using Dalamud.Game.Gui.NamePlate;
 using Dalamud.Interface.Windowing;
 using Dalamud.IoC;
 using Dalamud.Plugin;
@@ -37,6 +39,7 @@ public sealed class Plugin : IDalamudPlugin
     // Possession (Task #40): IGameGui for the blue-dot overlay's WorldToScreen (consumed only by
     // PossessionService). The mirror model needs no signature scan — it measures the pilot via CS structs.
     [PluginService] internal static IGameGui GameGui { get; private set; } = null!;
+    [PluginService] internal static INamePlateGui NamePlates { get; private set; } = null!;
     [PluginService] internal static ITextureProvider Textures { get; private set; } = null!;
     [PluginService] internal static IPluginLog Log { get; private set; } = null!;
     [PluginService] internal static INotificationManager Notifications { get; private set; } = null!;   // b59: refit progress toast
@@ -202,6 +205,7 @@ public sealed class Plugin : IDalamudPlugin
         // recycled puppet index can't inherit a stale model/offset/speed-pin/replay), so it's built after
         // them and disposed BEFORE them (delete puppets while those services are still live).
         _spawn        = new SpawnService(Framework, Objects, ClientState, _guise, _humanGuise, _anim, Log);
+        _spawn.ServerIsolated = () => hms.ServerIsolated;   // 国服移植：技能目标只在 HMapSync 隔离期间可用
         // Cross-plugin IPC provider: lets HMS OBSERVE this DM's disguise/puppet state (to sync it to peers)
         // and DRIVE this client's actors to mirror a remote DM. Built after every render service it wraps
         // (it forwards to _guise/_humanGuise/_anim/_spawn) and after _spawn (it subscribes to puppet
@@ -263,6 +267,7 @@ public sealed class Plugin : IDalamudPlugin
         _main.Mods    = _puppetMods;
         _main.SyncRunning = () => hms.Present;   // b54: pace spawns while HM-Sync is running
         Framework.Update += PumpSpawns;
+        NamePlates.OnNamePlateUpdate += HidePuppetNamePlates;
         _ipc.Mods     = _puppetMods;   // b49: peers' puppets wear the DM's mods (rebuilt from the peer's own mod folders)
         _puppetMods.FrozenForSync = (idx, mods) =>
         {
@@ -304,6 +309,7 @@ public sealed class Plugin : IDalamudPlugin
         CommandManager.RemoveHandler(CommandAlias);
 #endif
         Framework.Update -= PumpSpawns;
+        NamePlates.OnNamePlateUpdate -= HidePuppetNamePlates;
         PluginInterface.UiBuilder.Draw         -= _main.DrawPuppetBar;
         PluginInterface.UiBuilder.Draw         -= _windows.Draw;
         PluginInterface.UiBuilder.OpenMainUi   -= OpenMain;
@@ -380,6 +386,23 @@ public sealed class Plugin : IDalamudPlugin
 
     private const string HelpText =
         "命令：apply <名称|BaseId> 幻化 · spawn <名称|BaseId> 生成傀儡 · despawn 清除傀儡 · bar 浮动栏 · revert 还原 · hide 隐藏/显示 · wisp 灵光 · play <动作> 播放 · stop 停止 · open 打开窗口（不带参数也会打开窗口）。名称支持中文或英文。";
+
+    // 国服移植：技能目标可选中后，头顶会显示内部名字（“Hdm Aa”，Glamourer 靠它识别傀儡，不能改）。只清空显示内容。
+    private void HidePuppetNamePlates(INamePlateUpdateContext context, IReadOnlyList<INamePlateUpdateHandler> handlers)
+    {
+        if (_spawn.Count == 0) return;
+        foreach (var plate in handlers)
+        {
+            if (plate.GameObject is not { } obj || !_spawn.IsSpawned(obj.ObjectIndex)) continue;
+            plate.RemoveName();
+            plate.RemoveTitle();
+            plate.RemoveLevelPrefix();
+            plate.RemoveStatusPrefix();
+            plate.RemoveTargetSuffix();
+            plate.NameIconId = 0;
+            plate.MarkerIconId = 0;
+        }
+    }
 
     private void PumpSpawns(IFramework _) => _main.PumpSpawnQueue();   // b54
 
