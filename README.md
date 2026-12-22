@@ -22,7 +22,7 @@ https://raw.githubusercontent.com/SAD777A/1010/main/pluginmaster.json
 | **HDM-CN** | 仅国服（API 15） | `/hdm` | 基于 HDM 修改的国服适配版：支持自由幻化怪物 / Boss / 人形 NPC 外观、生成可操控傀儡与通用姿势演出，可与 HMapSync-CN 联机同步（AGPL-3.0）。不能与原版同时启用。 | [详情](HDM-CN/README.md) |
 | **B怪猎手 MarkHunter** | 仅国服（API 15） | `/markhunter` | 自动刷 B 级恶名精英，支持「刷数量」和「刷种类」两种成就模式，沿刷新点飞行巡逻并落地开怪（需搭配 vnavmesh 与战斗循环插件）。 | [详情](MarkHunter/README.md) |
 | **ReplaySanitizer（ARR 录像脱敏）** | 国服 / 国际服（API 15） | `/rsan` | A Realm Recorded 8 人高难录像（`.dat`）纯离线隐私脱敏工具。支持自动探测双服录像目录、只读隐私体检、三档脱敏与批量脱敏、同职业编号与 8 色分色、fail-closed 全文件回扫（MIT 开源）。 | [详情](ReplaySanitizer/README.md) · [源码](https://github.com/SAD777A/ReplaySanitizer) |
-| **PrismStage（便携摄影棚）** | 国服 / 国际服（API 15） | `/prismstage` `/pstage` | 零 Penumbra / 外部 Mod 依赖的便携虚拟摄影棚。在任意地图与 GPose 一键生成纯色绿幕 / 白棚 / 黑棚或本地图片 / 全景图 / H.264 MP4 视频幕布（立方体 / 球体 / 平面），支持独立地面、默认静音视频、透明 PNG、亮度压 Bloom、原生保留技能特效及 `InWater (4)` 半透明 Mod 兼容层（GPL-3.0 开源）。 | [详情](PrismStage/README.md) · [源码](https://github.com/SAD777A/PrismStage) |
+| **PrismStage（便携摄影棚）** | 国服 / 国际服（API 15） | `/prismstage` `/pstage` | 零 Penumbra / 外部 Mod 依赖的便携虚拟摄影棚。在任意地图与 GPose 一键生成纯色绿幕 / 白棚 / 黑棚或本地图片 / 全景图幕布（立方体 / 球体 / 平面 / 弧幕 / 无影墙），支持多图层、布景预设、独立地面、透明 PNG、H.264 MP4 视频（实验）、亮度压 Bloom、原生保留技能特效及 `InWater (4)` 半透明 Mod 兼容层（GPL-3.0 开源）。 | [详情](PrismStage/README.md) · [源码](https://github.com/SAD777A/PrismStage) |
 
 ## 其他
 
