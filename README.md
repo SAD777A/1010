@@ -14,7 +14,7 @@ https://raw.githubusercontent.com/SAD777A/1010/main/pluginmaster.json
 
 | 插件 | 适用范围 | 命令 | 简介 | 说明 |
 | --- | --- | --- | --- | --- |
-| **HuntSpawner** | 国服 / 国际服（API 15） | `/hsp` | S 级恶名精英自动触发插件。支持排点踩点、舍弃、采集、钓鱼、击杀计数、制作、自爆、坠落、运输陆行鸟、理符自动接取；支持跨服、精简小窗、持续待命、自定义触发阈值及 Server酱等外部通知。 | [详情](HuntSpawner/README.md) |
+| **HuntSpawner** | 国服 / 国际服（API 15） | `/hsp` | 狩猎 S 怪（S 级恶名精英）自动触发插件。支持排点踩点、舍弃、采集、钓鱼、击杀计数、制作、自爆、坠落、运输陆行鸟、理符自动接取；支持跨服、精简小窗、持续待命、自定义触发阈值及 Server酱等外部通知。 | [详情](HuntSpawner/README.md) |
 | **本地改名 LocalName** | 国服 / 国际服（API 15） | `/localname` | 纯本地修改自己、其他玩家与 NPC 的名字、称号、区服、部队显示，支持多种颜色特效、文字动画、PVE/PVP 场景头顶模板、好友分享码与 SyncName 云同步挂点。 | [详情](LocalName/README.md) |
 | **SyncName** | 仅国服（API 15，测试版） | `/syncname` | LocalName 独立伴生云同步插件。支持亲友配对与 SyncShell 群组，同屏自动同步改名、称号、特效、挂件及自定义图片（需配合 LocalName 0.6.2.0+）。 | [详情](SyncName/README.md) |
 | **本地改名 LocalName（API16）** | 国际服测试分支（API 16） | `/localname` | 仅适配卫月 API 16 的 LocalName 独立版，首次启动自动导入原有设置。 | [详情](LocalNameAPI16/README.md) |
